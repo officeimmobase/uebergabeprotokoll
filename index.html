@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Wohnungsübergabe Immobase AG</title>
+<style>
+/* Klemmbrett-Protokoll: Oxford-Blau als Band, Weiss, Rot nur für Mängel. Systemschrift, keine externen Dienste. */
+:root{color-scheme:light dark;--bg:light-dark(#f3f5f9,#070f26);--card:light-dark(#fff,#0f1c3d);--ink:light-dark(#0b1630,#e8ecf5);--mute:light-dark(#5a6378,#9aa6c2);--line:light-dark(#dde2ec,#24345c);--blue:#0b1f4b;--pri:light-dark(#0b1f4b,#4f7cff);--ok:light-dark(#0a7d4f,#2fae74);--abn:light-dark(#9a5b00,#c98a1c);--bad:light-dark(#c8102e,#e8455a);--soft:light-dark(#eef1f7,#16244a)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.15;margin:0;text-wrap:balance}
+h2{font-size:21px;margin-bottom:12px}
+input,select,textarea,button{font:inherit;font-size:16px;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.top{background:var(--blue);color:#fff;padding:14px max(4vw,16px);display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap}
+.top .logo{font-weight:800;font-size:20px}
+.top .sub{opacity:.75;font-size:14px}
+.wrap{max-width:980px;margin:0 auto;padding:20px max(4vw,14px) 120px}
+.note{background:var(--soft);border-left:4px solid var(--pri);padding:10px 14px;border-radius:6px;font-size:15px;margin-bottom:16px}
+.note.warn{border-color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:8px 16px;border-radius:9px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:600;text-decoration:none;color:inherit}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+.btn.warn{color:var(--bad);border-color:var(--bad)}
+.btn[disabled]{opacity:.5;cursor:wait}
+:focus-visible{outline:3px solid #e0115f;outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:600px){.g2{grid-template-columns:minmax(0,1fr)}}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--mute)}
+label.f input,label.f select,label.f textarea,.in{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);min-height:44px;width:100%;color:var(--ink)}
+input[readonly]{background:var(--soft)}
+textarea{min-height:90px;resize:vertical}
+.hint{font-size:14px;color:var(--mute)}
+.hero h1{font-size:clamp(30px,5vw,44px);margin-bottom:8px}
+.hero p{max-width:62ch;color:var(--mute);margin:0 0 18px}
+.choice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:700px){.choice{grid-template-columns:minmax(0,1fr)}}
+.choice .card{display:flex;flex-direction:column;gap:10px;margin:0}
+.choice p{margin:0;color:var(--mute);flex:1}
+.steps{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;gap:6px;overflow-x:auto;padding:10px 0;margin-bottom:8px}
+.steps button{flex:none;min-height:44px;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;white-space:nowrap}
+.steps button.on{background:var(--pri);border-color:var(--pri);color:#fff}
+.steps b{margin-right:4px}
+.badge{display:inline-block;padding:1px 9px;border-radius:999px;font-size:13px;font-weight:700;background:var(--bad);color:#fff}
+.room{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:12px;overflow:hidden}
+.room-h{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--soft)}
+.room-h .rn{font-weight:700;font-size:18px;border:0;background:transparent;flex:1;min-height:44px}
+.room-h .prog{font-size:13px;color:var(--mute);white-space:nowrap}
+.tg{min-width:44px;min-height:44px;border:0;background:transparent;cursor:pointer;font-size:20px;color:inherit}
+.room-b{padding:4px 14px 14px}
+.it{border-bottom:1px solid var(--line);padding:12px 0}
+.it:last-child{border-bottom:0}
+.it-h{display:flex;gap:8px;align-items:center;font-weight:600}
+.it-h .grow{flex:1}
+.it-n{flex:1;border:0;background:transparent;font-weight:600;min-height:40px;padding:0}
+.x{min-width:44px;min-height:44px;border:0;background:transparent;color:var(--mute);font-size:22px;cursor:pointer}
+.vg{display:inline-block;font-size:14px;background:var(--soft);border-radius:6px;padding:2px 8px;margin:2px 0 6px}
+.prep{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 44px;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+@media(max-width:600px){.prep{grid-template-columns:minmax(0,1fr) 44px}.prep .in.v{grid-column:1}}
+.seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0}
+.seg.s2{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:420px){.seg.s4w{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.seg button{min-height:44px;border:1px solid var(--line);background:var(--card);border-radius:8px;cursor:pointer;font-size:14px;padding:4px;color:inherit}
+.seg button.on{background:var(--mute);border-color:var(--mute);color:#fff}
+.seg button.on[data-v=ok],.seg button.on[data-v=beheben]{background:var(--ok);border-color:var(--ok)}
+.seg button.on[data-v=abn],.seg button.on[data-v=abnuetzung]{background:var(--abn);border-color:var(--abn)}
+.seg button.on[data-v=mangel],.seg button.on[data-v=bestritten]{background:var(--bad);border-color:var(--bad)}
+.it-b{display:flex;gap:8px}
+.it-b .in{flex:1}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.thumbs div{position:relative}
+.thumbs img{width:84px;height:84px;object-fit:cover;border-radius:8px;display:block}
+.thumbs button{position:absolute;top:-6px;right:-6px;width:28px;height:28px;border-radius:50%;border:0;background:var(--bad);color:#fff;cursor:pointer}
+.num{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--pri);color:#fff;font-size:16px;margin-right:10px;vertical-align:2px}
+.btn.big{min-height:54px;font-size:17px;padding:10px 22px;width:100%;max-width:420px}
+.lnk{background:none;border:0;padding:0;color:var(--pri);text-decoration:underline;cursor:pointer;font-size:inherit;min-height:32px}
+.emp{display:grid;gap:10px}.emp .row{justify-content:space-between;background:var(--soft);border-radius:8px;padding:8px 12px}
+ol.three{margin:0;padding-left:22px}ol.three li{margin-bottom:6px}
+.pk .it-h{margin-bottom:8px}
+.mz{margin-top:10px;padding:12px;border:1px solid var(--bad);border-radius:10px}
+.lrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,.8fr) 44px;gap:8px;margin-bottom:8px;align-items:center}
+@media(max-width:600px){.lrow{grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding-bottom:10px;border-bottom:1px solid var(--line)}}
+.lrow .lab{font-weight:600}
+table.t{width:100%;border-collapse:collapse;font-size:15px}
+table.t th,table.t td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
+table.t th{font-size:13px;color:var(--mute);font-weight:600}
+.diff{color:var(--bad);font-weight:600}
+.sigs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+@media(max-width:700px){.sigs{grid-template-columns:minmax(0,1fr)}}
+.sig canvas{width:100%;height:170px;border:1px dashed var(--mute);border-radius:10px;background:#fff;touch-action:none;display:block;margin-top:8px}
+.legal{font-size:15px;color:var(--mute)}
+.legal p{margin:0 0 8px}
+.linkbox{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;background:var(--soft);padding:10px;border-radius:8px;max-height:110px;overflow:auto;margin:10px 0}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px max(4vw,14px);padding-bottom:max(10px,env(safe-area-inset-bottom));display:flex;gap:10px;justify-content:space-between;z-index:6}
+.toast{position:fixed;left:50%;bottom:86px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:10px;font-size:15px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:92vw;z-index:9}
+.toast.on{opacity:1}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+</head>
+<body>
+<header class="top"><span class="logo">Immobase AG</span><span class="sub">Wohnungsübergabe und Mängelliste</span></header>
+<main class="wrap" id="app"><p class="hint">Wird geladen …</p></main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="pdfin" accept="application/pdf,.pdf" hidden>
+<datalist id="orte"><option value="Eingang / Korridor"><option value="Wohnzimmer"><option value="Zimmer 1"><option value="Zimmer 2"><option value="Zimmer 3"><option value="Küche"><option value="Bad / WC"><option value="Dusche / WC"><option value="Separates WC"><option value="Balkon / Sitzplatz"><option value="Kellerabteil"><option value="Estrichabteil"><option value="Garage / Einstellplatz"><option value="Ganze Wohnung"></datalist>
+<noscript><p style="padding:20px">Bitte JavaScript aktivieren.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>

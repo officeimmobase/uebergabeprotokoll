@@ -1,0 +1,611 @@
+'use strict';
+/* Wohnungsübergabe Immobase AG
+   Ablauf: Vermieterin bereitet vor -> Link an Mieterschaft -> Mieterschaft ergänzt, kommentiert, unterschreibt, sendet PDF
+   -> Vermieterin liest PDF ein, kommentiert, unterschreibt -> finales PDF.
+   Es werden keine Daten gespeichert: Die Vorbereitung reist im Link (#d=...), die Antworten im PDF. */
+
+// ---------- Einstellungen (hier anpassen) ----------
+const CONFIG = {
+  firma: 'Immobase AG',
+  kontaktName: '',      // z. B. 'Verwaltung Immobase AG'
+  kontaktEmail: '',     // Adresse für die Rücksendung, z. B. 'verwaltung@immobase.ch'
+  kontaktTel: '',
+  ort: 'Basel'
+};
+
+// ---------- Konstanten ----------
+const MARK_A = 'IMMOBASE-WUP3-BEGIN:', MARK_B = ':IMMOBASE-WUP3-END';
+const ZART = ['Strom', 'Strom Hochtarif', 'Strom Niedertarif', 'Wasser kalt', 'Wasser warm', 'Gas', 'Wärmezähler', 'Heizkostenverteiler'];
+const SART = ['Wohnungs- / Hausschlüssel', 'Briefkasten', 'Keller / Estrich', 'Garage / Velo', 'Badge / Karte', 'Fernbedienung', 'Weitere'];
+
+// ---------- Hilfsfunktionen ----------
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const t = new Date(); return t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()); };
+const fmt = d => d ? String(d).split('-').reverse().join('.') : '';
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 3500); };
+const getPath = (o, p) => p.split('.').reduce((a, k) => a == null ? a : a[k], o);
+const setPath = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; };
+const Ls = s => String(s ?? '').replace(/[–—]/g, '-').replace(/[„“”]/g, '"').replace(/[‘’‚]/g, "'").replace(/…/g, '...').replace(/[^\x00-\xFF]/g, '?');
+const safeName = s => s.normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim();
+
+function bytesToB64(by) { let s = ''; for (let i = 0; i < by.length; i += 8192) s += String.fromCharCode.apply(null, by.subarray(i, i + 8192)); return btoa(s); }
+function b64ToBytes(b) { const s = atob(b), by = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) by[i] = s.charCodeAt(i); return by; }
+const b64u = by => bytesToB64(by).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => b64ToBytes(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+
+async function pack(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj));
+  if ('CompressionStream' in window) {
+    const st = new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return 'z' + b64u(new Uint8Array(await new Response(st).arrayBuffer()));
+  }
+  return 'p' + b64u(raw);
+}
+async function unpack(s) {
+  const by = unb64u(s.slice(1));
+  if (s[0] === 'z') {
+    if (!('DecompressionStream' in window)) throw new Error('Dieser Browser ist zu alt. Bitte den Link mit einem aktuellen Browser öffnen.');
+    const st = new Blob([by]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return JSON.parse(await new Response(st).text());
+  }
+  return JSON.parse(new TextDecoder().decode(by));
+}
+
+const loaded = {};
+function loadScript(src) {
+  if (!loaded[src]) loaded[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error('Komponente konnte nicht geladen werden. Internetverbindung prüfen.')); }; document.head.appendChild(s); });
+  return loaded[src];
+}
+const needJsPdf = async () => { await loadScript('lib/jspdf.umd.min.js'); await loadScript('lib/jspdf.plugin.autotable.min.js'); };
+const needPdfLib = () => loadScript('lib/pdf-lib.min.js');
+
+const inClaude = () => !!(window.claude && window.claude.use);
+async function download(blob, name) {
+  if (inClaude()) { try { const dl = await window.claude.use('downloads'); if (dl) { await dl.save({ filename: name, data: blob }); return; } } catch (e) { if (e && e.code === 'declined') return; } }
+  const u = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 5000);
+}
+async function shareFile(blob, name, text) {
+  const file = new File([blob], name, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name, text }); return 'shared'; }
+    catch (e) { if (e && e.name === 'AbortError') return 'aborted'; }
+  }
+  await download(blob, name); return 'downloaded';
+}
+function compress(file) {
+  return new Promise((res, rej) => {
+    const u = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { const s = Math.min(1, 1200 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); res(c.toDataURL('image/jpeg', 0.7)); };
+    img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('Bild')); };
+    img.src = u;
+  });
+}
+
+// ---------- Datenmodell ----------
+const mkPunkt = () => ({ t: '', o: '', b: '' });
+function newVorlage() {
+  return {
+    v: 3, id: uid(), erstellt: today(),
+    objekt: { liegenschaft: '', objNr: '', adresse: '', plz: '', wohnung: '', stockwerk: '' },
+    mieter: { name: '', email: '', tel: '' }, mietbeginn: '', uebergabe: '', frist: '',
+    kontakt: { name: CONFIG.kontaktName, email: CONFIG.kontaktEmail, tel: CONFIG.kontaktTel },
+    allgV: '', punkteV: [mkPunkt()],
+    zaehler: [{ art: 'Strom', nr: '', stand: '' }, { art: 'Wasser warm', nr: '', stand: '' }, { art: 'Heizkostenverteiler', nr: '', stand: '' }],
+    schluessel: [{ typ: 'Wohnungs- / Hausschlüssel', nr: '', anz: '' }, { typ: 'Briefkasten', nr: '', anz: '' }, { typ: 'Keller / Estrich', nr: '', anz: '' }]
+  };
+}
+function vorlageForLink(V) {
+  const c = JSON.parse(JSON.stringify(V));
+  c.punkteV = c.punkteV.filter(p => p.t.trim() || p.b.trim());
+  return c;
+}
+function toMieter(V) {
+  const D = JSON.parse(JSON.stringify(V));
+  D.punkteV = (D.punkteV || []).map(p => Object.assign({ t: '', o: '', b: '' }, p, { kM: '' }));
+  D.zaehler = (D.zaehler || []).map(z => Object.assign(z, { standM: '' }));
+  D.schluessel = (D.schluessel || []).map(s => Object.assign(s, { erh: '' }));
+  Object.assign(D, { allgM: '', punkteM: [Object.assign(mkPunkt(), { f: [] })], mName: (D.mieter && D.mieter.name) || '', ort: '', datum: today(), sigM: '' });
+  return D;
+}
+function waUrl(tel, text) {
+  let n = String(tel || '').replace(/[^\d+]/g, '');
+  if (n.startsWith('+')) n = n.slice(1); else if (n.startsWith('00')) n = n.slice(2); else if (n.startsWith('0')) n = '41' + n.slice(1);
+  return 'https://wa.me/' + (n.length >= 9 ? n : '') + '?text=' + encodeURIComponent(text);
+}
+const pTitel = p => p.t.trim() || (p.b.trim() ? p.b.trim().slice(0, 40) : 'Ohne Titel');
+
+// ---------- Entwurf der Mieterschaft (nur in deren Browser) ----------
+const DRAFT_DAYS = 30;
+let draftTimer = null, LINKV = null;
+function idb(mode, fn) {
+  return new Promise((res, rej) => {
+    let r; try { r = indexedDB.open('immobase-uebergabe', 1); } catch (e) { return rej(e); }
+    r.onupgradeneeded = () => r.result.createObjectStore('drafts');
+    r.onerror = () => rej(r.error);
+    r.onsuccess = () => { const db = r.result, tx = db.transaction('drafts', mode), q = fn(tx.objectStore('drafts')); tx.oncomplete = () => { db.close(); res(q && q.result); }; tx.onerror = () => { db.close(); rej(tx.error); }; };
+  });
+}
+const draftGet = id => idb('readonly', st => st.get(id)).catch(() => null);
+const draftDel = id => idb('readwrite', st => st.delete(id)).catch(() => null);
+function draftSave() {
+  if (MODE !== 'mieter' || !D) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { idb('readwrite', st => st.put({ saved: Date.now(), D }, D.id)).catch(() => { if (!draftSave.warned) { draftSave.warned = true; toast('Entwurf kann in diesem Browser nicht gespeichert werden. Bitte in einem Durchgang ausfüllen.'); } }); }, 500);
+}
+async function draftCleanup() {
+  try { const limit = Date.now() - DRAFT_DAYS * 864e5; await idb('readwrite', st => { const c = st.openCursor(); c.onsuccess = () => { const cur = c.result; if (!cur) return; if (!cur.value || cur.value.saved < limit) cur.delete(); cur.continue(); }; return null; }); } catch (e) { /* ignorieren */ }
+}
+
+// ---------- Zustand ----------
+let DONE = '', MODE = 'home', D = null, step = 0, dirty = false, LINK = '', REVIEW_BYTES = null, busy = false;
+const STEPS = { prep: ['Objekt & Mieter', 'Mängel & Hinweise', 'Zähler & Schlüssel', 'Link senden'], mieter: ['Willkommen', 'Mängel & Hinweise', 'Zähler & Schlüssel', 'Unterschreiben & senden'] };
+window.addEventListener('beforeunload', e => { if (dirty && MODE !== 'mieter') { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- Rendering ----------
+function render() {
+  const app = $('#app');
+  if (MODE === 'home') { app.innerHTML = vHome(); bar(''); return; }
+  if (MODE === 'review') { app.innerHTML = vReview(); bar('review'); initSigs(); return; }
+  if (MODE === 'mieter' && DONE) { app.innerHTML = DONE === 'thanks' ? vThanks() : vDone(); bar(''); scrollTo(0, 0); return; }
+  const S = STEPS[MODE];
+  let h = MODE === 'prep' ? `<div class="note">Vorbereitung durch die Vermieterin. Die Angaben werden nicht gespeichert, sie stecken am Schluss im Link für die Mieterschaft.</div>` : '';
+  h += `<nav class="steps" aria-label="Schritte">${S.map((s, i) => `<button data-a="step" data-n="${i}" class="${i === step ? 'on' : ''}" aria-current="${i === step ? 'step' : 'false'}"><b>${i + 1}</b>${s}</button>`).join('')}</nav>`;
+  h += (MODE === 'prep' ? [p0, p1, p2, p3] : [m0, m1, m2, m3])[step]();
+  app.innerHTML = h;
+  bar(MODE);
+  if (MODE === 'mieter' && step === 3) initSigs();
+}
+function bar(kind) {
+  let b = document.querySelector('.bar');
+  if (!kind) { if (b) b.remove(); return; }
+  if (!b) { b = document.createElement('div'); b.className = 'bar'; document.body.appendChild(b); }
+  if (kind === 'review') { b.innerHTML = `<button class="btn" data-a="home">Abbrechen</button><button class="btn pri" data-a="final">Finales PDF erstellen</button>`; return; }
+  const last = STEPS[kind].length - 1;
+  const back = step ? `<button class="btn" data-a="prev">Zurück</button>` : (kind === 'prep' ? `<button class="btn" data-a="home">Abbrechen</button>` : '<span></span>');
+  const next = step < last ? `<button class="btn pri" data-a="next">Weiter: ${STEPS[kind][step + 1]}</button>` : (kind === 'prep' ? `<button class="btn pri" data-a="mklink">${LINK ? 'Link neu erstellen' : 'Link erstellen'}</button>` : `<button class="btn pri" data-a="send">PDF erstellen und teilen</button>`);
+  b.innerHTML = back + next;
+}
+const fld = (lab, k, attrs = '') => `<label class="f">${lab}<input data-k="${k}" value="${esc(getPath(D, k))}" ${attrs}></label>`;
+const area = (lab, k, ph = '') => `<label class="f">${lab}<textarea data-k="${k}" placeholder="${esc(ph)}">${esc(getPath(D, k))}</textarea></label>`;
+const ro = (lab, v) => v ? `<div><div class="hint">${lab}</div><div>${esc(v)}</div></div>` : '';
+
+function vHome() {
+  return `<section class="hero"><h1>Wohnungsübergabe</h1>
+  <p>Für die Vermieterin: Übergabe vorbereiten und den Link der Mieterschaft senden. Die Mieterschaft ergänzt Mängel und Hinweise und sendet das Protokoll als PDF zurück. Danach das PDF hier einlesen, kommentieren und unterschreiben.</p></section>
+  <div class="choice">
+    <div class="card"><h2>Übergabe vorbereiten</h2><p>Objekt, Mieter, Zähler, Schlüssel sowie Ihre Mängel und Hinweise erfassen, zum Beispiel «Backofen neu» oder «Kratzer Parkett bekannt».</p><button class="btn pri" data-a="new">Neue Übergabe</button></div>
+    <div class="card"><h2>Rücksendung prüfen</h2><p>PDF der Mieterschaft einlesen, die Einträge kommentieren, unterschreiben und das finale PDF senden.</p><button class="btn pri" data-a="readpdf">PDF der Mieterschaft einlesen</button></div>
+  </div>
+  <p class="hint" style="margin-top:18px">Diese Seite speichert keine Daten und sendet nichts an einen Server.</p>`;
+}
+
+// Punkt-Editor (eigene Punkte)
+function punktEdit(arr, i, p, fotos) {
+  const k = `${arr}.${i}`;
+  return `<div class="card pk"><div class="it-h"><span class="grow">Eintrag ${i + 1}</span><button class="x" data-a="del-p" data-arr="${arr}" data-i="${i}" aria-label="Eintrag ${i + 1} entfernen">×</button></div>
+  <div class="g2">${fld('Titel / Betreff', k + '.t', 'placeholder="z. B. Backofen neu, Kratzer im Parkett"')}${fld('Raum / Ort', k + '.o', 'list="orte" placeholder="z. B. Wohnzimmer"')}</div>
+  <label class="f" style="margin-top:12px">Beschreibung<textarea data-k="${k}.b" placeholder="Was, wo genau, wie gross">${esc(p.b)}</textarea></label>
+  ${fotos ? `<div class="row" style="margin-top:10px"><label class="btn">Foto hinzufügen<input type="file" accept="image/*" multiple data-foto="${i}" hidden></label><span class="hint">${p.f.length ? p.f.length + ' Foto' + (p.f.length > 1 ? 's' : '') : 'Optional'}</span></div>
+  ${p.f.length ? `<div class="thumbs">${p.f.map((s, fi) => `<div><img src="${s}" alt="Foto ${fi + 1} zu Eintrag ${i + 1}"><button data-a="del-foto" data-i="${i}" data-f="${fi}" aria-label="Foto entfernen">×</button></div>`).join('')}</div>` : ''}` : ''}
+  </div>`;
+}
+// Punkt der Gegenpartei mit Kommentarfeld
+function punktKommentar(p, i, who, k) {
+  return `<div class="card pk"><div class="it-h"><span class="grow">${i + 1}. ${esc(pTitel(p))}</span>${p.fc ? `<span class="hint">${p.fc} Foto${p.fc > 1 ? 's' : ''}</span>` : ''}</div>
+  ${p.o ? `<div class="hint">${esc(p.o)}</div>` : ''}${p.b ? `<p style="margin:6px 0 0;white-space:pre-wrap">${esc(p.b)}</p>` : ''}
+  <label class="f" style="margin-top:10px">Kommentar ${who} (optional)<input data-k="${k}" value="${esc(getPath(D, k))}" placeholder="z. B. einverstanden, oder Ergänzung"></label></div>`;
+}
+
+// ----- Vorbereitung (Vermieterin) -----
+function p0() {
+  return `<div class="card"><h2>Mietobjekt</h2><div class="g2">
+  ${fld('Liegenschaft', 'objekt.liegenschaft')}${fld('Objekt-Nr.', 'objekt.objNr')}
+  ${fld('Strasse, Nr.', 'objekt.adresse')}${fld('PLZ, Ort', 'objekt.plz')}
+  ${fld('Wohnung (z. B. 3.5-Zimmer)', 'objekt.wohnung')}${fld('Stockwerk / Lage', 'objekt.stockwerk')}
+  </div></div>
+  <div class="card"><h2>Mieter/in und Termine</h2><div class="g2">
+  ${fld('Name, Vorname', 'mieter.name')}${fld('E-Mail', 'mieter.email', 'type="email" inputmode="email"')}
+  ${fld('Handy (für WhatsApp)', 'mieter.tel', 'type="tel" inputmode="tel" placeholder="079 123 45 67"')}
+  ${fld('Mietbeginn', 'mietbeginn', 'type="date"')}${fld('Schlüsselübergabe am', 'uebergabe', 'type="date"')}
+  ${fld('Protokoll zurück bis', 'frist', 'type="date"')}
+  </div></div>
+  <div class="card"><h2>Rücksendung an</h2><div class="g2">
+  ${fld('Name (z. B. Verwaltung Immobase AG)', 'kontakt.name')}${fld('E-Mail für die Rücksendung', 'kontakt.email', 'type="email" inputmode="email"')}${fld('WhatsApp / Telefon', 'kontakt.tel', 'type="tel" inputmode="tel"')}
+  </div></div>`;
+}
+function p1() {
+  return `<div class="card">${area('Allgemeine Bemerkungen der Vermieterin', 'allgV', 'z. B. Wohnung frisch gereinigt, Küche 2025 renoviert')}</div>
+  <p class="hint">Erfassen Sie nur, was nicht in Ordnung, neu oder sonst erwähnenswert ist. Alles andere gilt als in Ordnung.</p>
+  ${D.punkteV.map((p, i) => punktEdit('punkteV', i, p, false)).join('')}
+  <button class="btn pri" data-a="add-p" data-arr="punkteV">Weiteren Eintrag hinzufügen</button>`;
+}
+function p2() {
+  return `<div class="card"><h2>Zähler</h2>
+  ${D.zaehler.map((z, i) => `<div class="lrow"><select class="in" data-k="zaehler.${i}.art" aria-label="Zählerart">${ZART.concat(ZART.includes(z.art) ? [] : [z.art]).map(o => `<option ${o === z.art ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+  <input class="in" data-k="zaehler.${i}.nr" value="${esc(z.nr)}" placeholder="Zähler-Nr."><input class="in" data-k="zaehler.${i}.stand" value="${esc(z.stand)}" inputmode="decimal" placeholder="Stand (falls bekannt)">
+  <button class="x" data-a="del-z" data-i="${i}" aria-label="Zähler entfernen">×</button></div>`).join('')}
+  <button class="btn" data-a="add-z">Zähler hinzufügen</button><p class="hint">Ist der Stand leer, trägt ihn die Mieterschaft ein.</p></div>
+  <div class="card"><h2>Schlüssel</h2>
+  ${D.schluessel.map((s, i) => `<div class="lrow"><select class="in" data-k="schluessel.${i}.typ" aria-label="Schlüsselart">${SART.concat(SART.includes(s.typ) ? [] : [s.typ]).map(o => `<option ${o === s.typ ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+  <input class="in" data-k="schluessel.${i}.nr" value="${esc(s.nr)}" placeholder="Nummer / Bezeichnung"><input class="in" data-k="schluessel.${i}.anz" value="${esc(s.anz)}" inputmode="numeric" placeholder="Anzahl">
+  <button class="x" data-a="del-s" data-i="${i}" aria-label="Schlüssel entfernen">×</button></div>`).join('')}
+  <button class="btn" data-a="add-s">Schlüssel hinzufügen</button></div>`;
+}
+function p3() {
+  const miss = [!D.objekt.adresse && 'Adresse', !D.mieter.name && 'Mieter/in', !D.kontakt.email && !D.kontakt.tel && 'Rücksendung an (E-Mail oder WhatsApp)'].filter(Boolean);
+  let h = `<div class="card"><h2>Link für die Mieterschaft</h2>
+  ${miss.length ? `<div class="note warn">Noch leer: ${miss.join(', ')}.</div>` : ''}
+  <p class="hint">Der Link enthält alle Angaben dieser Vorbereitung. Wer den Link hat, sieht sie. Senden Sie ihn deshalb nur an die Mieterschaft.</p>`;
+  if (!LINK) h += `<button class="btn pri" data-a="mklink">Link erstellen</button>`;
+  else {
+    const subj = 'Wohnungsübergabe ' + (D.objekt.adresse || '') + ': Übergabeprotokoll';
+    const body = `Guten Tag ${D.mieter.name || ''}\n\nBitte prüfen Sie Ihre Wohnung (${[D.objekt.adresse, D.objekt.wohnung].filter(Boolean).join(', ')}) und halten Sie im Übergabeprotokoll fest, was nicht in Ordnung ist. Das Protokoll öffnen Sie über diesen Link, am besten auf dem Handy:\n\n${LINK}\n\nAm Schluss unterschreiben Sie und senden das Protokoll als PDF an ${D.kontakt.email || 'uns'} zurück${D.frist ? ', bitte bis ' + fmt(D.frist) : ''}.\n\nFreundliche Grüsse\n${D.kontakt.name || CONFIG.firma}`;
+    const waText = `Guten Tag ${D.mieter.name || ''}, hier der Link zum Übergabeprotokoll für ${[D.objekt.adresse, D.objekt.wohnung].filter(Boolean).join(', ')}. Bitte ausfüllen, unterschreiben und als PDF an ${D.kontakt.email || 'uns'} zurücksenden${D.frist ? ' (bis ' + fmt(D.frist) + ')' : ''}:\n${LINK}\n\nFreundliche Grüsse, ${D.kontakt.name || CONFIG.firma}`;
+    h += `<div class="linkbox" id="linkbox">${esc(LINK)}</div><p class="hint">Länge: ${LINK.length} Zeichen</p>
+    <div class="row"><button class="btn pri" data-a="copy">Link kopieren</button>
+    <a class="btn" href="mailto:${encodeURIComponent(D.mieter.email || '')}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}">E-Mail an Mieterschaft öffnen</a>
+    <a class="btn" href="${waUrl(D.mieter.tel, waText)}" target="_blank" rel="noopener">Per WhatsApp senden</a>
+    ${navigator.share && !inClaude() ? `<button class="btn" data-a="sharelink">Teilen</button>` : ''}
+    ${inClaude() ? `<button class="btn" data-a="testm">Als Mieterschaft testen</button>` : `<a class="btn" href="${esc(LINK)}" target="_blank" rel="noopener">Als Mieterschaft testen</a>`}</div>
+    <p class="hint" style="margin-top:12px">Ändern Sie danach noch etwas, erstellen Sie den Link neu.</p>`;
+  }
+  return h + `</div>`;
+}
+
+// ----- Mieterschaft -----
+function m0() {
+  const o = D.objekt;
+  return `<section class="hero"><h1>Übergabeprotokoll Ihrer Wohnung</h1>
+  <p>Bitte prüfen Sie die Wohnung und halten Sie fest, was nicht in Ordnung ist, wenn möglich mit Foto. Zu den Einträgen der Vermieterin können Sie einen Kommentar schreiben. Am Schluss unterschreiben Sie und senden das Protokoll als PDF an ${esc(CONFIG.firma)}.</p></section>
+  <div class="card"><h2>In drei Schritten</h2><ol class="three"><li><b>Mängel erfassen</b>, wenn möglich mit Foto. Zu den Einträgen der Vermieterin können Sie etwas anmerken.</li><li><b>Unterschreiben</b> mit dem Finger.</li><li><b>PDF senden</b> per Mail oder WhatsApp an ${esc([kEmail(), kTel()].filter(Boolean).join(' bzw. ') || CONFIG.firma)}${D.frist ? ', bitte bis ' + esc(fmt(D.frist)) : ''}.</li></ol></div>
+  <div class="card legal"><h2 style="color:var(--ink);font-size:18px">Umgang mit Ihren Daten</h2>
+  <p>Ihre Eingaben und Fotos werden nur auf Ihrem Gerät verarbeitet und nicht an einen Server übermittelt.</p>
+  <p>Bis zum Senden speichert Ihr Browser einen Entwurf, damit Sie später weitermachen können. Er wird gelöscht, sobald Sie das Senden bestätigen, spätestens nach ${DRAFT_DAYS} Tagen.</p>
+  <p>Die Immobase AG erhält Ihre Angaben erst, wenn Sie das PDF selbst senden. Sie verwendet sie nur zur Dokumentation des Mietverhältnisses.</p>
+  <p>Die Seite wird über GitHub Pages bereitgestellt. Dabei fallen technische Zugriffsdaten wie die IP-Adresse an.</p></div>
+  <div class="card"><h2>Angaben</h2><div class="g2">
+  ${ro('Adresse', [o.adresse, o.plz].filter(Boolean).join(', '))}${ro('Wohnung', [o.wohnung, o.stockwerk].filter(Boolean).join(', '))}
+  ${ro('Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].filter(Boolean).join(', '))}${ro('Mieter/in', D.mieter.name)}
+  ${ro('Mietbeginn', fmt(D.mietbeginn))}${ro('Schlüsselübergabe', fmt(D.uebergabe))}
+  ${ro('Bitte zurücksenden bis', fmt(D.frist))}${ro('Kontakt', [D.kontakt.name, D.kontakt.email, D.kontakt.tel].filter(Boolean).join(' · '))}
+  </div></div>`;
+}
+function m1() {
+  let h = '';
+  if (D.allgV || D.punkteV.length) {
+    h += `<h2 style="margin-top:8px">Von der Vermieterin festgehalten</h2>`;
+    if (D.allgV) h += `<div class="card"><div class="hint">Allgemeine Bemerkungen der Vermieterin</div><p style="margin:4px 0 0;white-space:pre-wrap">${esc(D.allgV)}</p></div>`;
+    h += D.punkteV.map((p, i) => punktKommentar(p, i, 'Mieter/in', `punkteV.${i}.kM`)).join('');
+  }
+  h += `<h2 style="margin-top:20px">Ihre Mängel und Hinweise</h2>
+  <div class="card">${area('Allgemeine Bemerkungen der Mieterschaft', 'allgM', 'z. B. Wohnung insgesamt sauber übernommen')}</div>
+  <p class="hint">Erfassen Sie jeden Mangel als eigenen Eintrag. Was Sie nicht erfassen, gilt als in Ordnung.</p>
+  ${D.punkteM.map((p, i) => punktEdit('punkteM', i, p, true)).join('')}
+  <button class="btn pri" data-a="add-p" data-arr="punkteM">Weiteren Eintrag hinzufügen</button>`;
+  return h;
+}
+function m2() {
+  return `<div class="card"><h2>Zählerstände</h2>${D.zaehler.length ? D.zaehler.map((z, i) => `<div class="lrow"><span class="lab">${esc(z.art)}</span><span>${z.nr ? 'Nr. ' + esc(z.nr) : ''}</span>
+  ${z.stand ? `<span>Stand ${esc(z.stand)}</span><span></span>` : `<input class="in" data-k="zaehler.${i}.standM" value="${esc(z.standM)}" inputmode="decimal" placeholder="Stand ablesen" aria-label="Stand ${esc(z.art)}"><span></span>`}</div>`).join('') : '<p class="hint">Keine Zähler erfasst.</p>'}
+  <p class="hint">Steht kein Stand da, lesen Sie ihn bitte ab.</p></div>
+  <div class="card"><h2>Erhaltene Schlüssel</h2>${D.schluessel.length ? D.schluessel.map((s, i) => `<div class="lrow"><span class="lab">${esc(s.typ)}</span><span>${s.nr ? esc(s.nr) : ''}${s.anz ? ` · übergeben: ${esc(s.anz)}` : ''}</span>
+  <input class="in" data-k="schluessel.${i}.erh" value="${esc(s.erh)}" inputmode="numeric" placeholder="Anzahl erhalten" aria-label="Anzahl erhalten ${esc(s.typ)}"><span></span></div>`).join('') : '<p class="hint">Keine Schlüssel erfasst.</p>'}
+  <p class="hint">Bitte zählen Sie die Schlüssel, die Sie erhalten haben.</p></div>`;
+}
+const hinweise = () => [
+  'Dieses Protokoll hält den Zustand der Wohnung bei Mietbeginn fest. Was nicht als Eintrag erfasst ist, gilt als in Ordnung. Erfasste Mängel gehen bei Mietende nicht zu Lasten der Mieterschaft.',
+  'Mängel, die erst später erkennbar werden, meldet die Mieterschaft umgehend schriftlich.',
+  'Die Vermieterin prüft die Angaben und kann die Einträge der Mieterschaft auf einer separaten Seite kommentieren.'
+];
+const kEmail = () => D.kontakt.email || CONFIG.kontaktEmail;
+const kTel = () => D.kontakt.tel || CONFIG.kontaktTel;
+const mailHref = () => 'mailto:' + encodeURIComponent(kEmail()) + '?subject=' + encodeURIComponent('Übergabeprotokoll ' + (D.objekt.adresse || '')) + '&body=' + encodeURIComponent('Guten Tag\n\nIm Anhang das ausgefüllte Übergabeprotokoll.\n\nFreundliche Grüsse\n' + (D.mName || ''));
+const empfaenger = () => `<div class="emp">${kEmail() ? `<div class="row"><span><span class="hint">E-Mail</span><br><b>${esc(kEmail())}</b></span><button class="btn" data-a="copytxt" data-t="${esc(kEmail())}">Kopieren</button></div>` : ''}
+  ${kTel() ? `<div class="row"><span><span class="hint">WhatsApp</span><br><b>${esc(kTel())}</b></span><button class="btn" data-a="copytxt" data-t="${esc(kTel())}">Kopieren</button></div>` : ''}</div>`;
+const nEintr = () => D.punkteM.filter(p => p.t.trim() || p.b.trim()).length;
+function m3() {
+  const n = nEintr();
+  return `<div class="card"><h2>Zusammenfassung</h2><p style="margin:0">${n ? `Sie haben ${n} Eintr${n > 1 ? 'äge' : 'ag'} erfasst.` : 'Sie haben keine eigenen Einträge erfasst, die Wohnung gilt damit als in Ordnung.'}</p></div>
+  <div class="card legal"><h2 style="color:var(--ink)">Hinweise</h2>${hinweise().map(t => `<p>${esc(t)}</p>`).join('')}</div>
+  <div class="card"><h2><span class="num">1</span>Unterschreiben</h2><div class="g2">${fld('Name, Vorname', 'mName')}${fld('Ort', 'ort')}${fld('Datum', 'datum', 'type="date"')}</div>
+  <div class="sig"><canvas id="sig" aria-label="Unterschriftsfeld"></canvas><div class="row" style="margin-top:6px"><button class="btn" data-a="sig-clear">Unterschrift löschen</button><span class="hint">Mit dem Finger oder der Maus unterschreiben.</span></div></div></div>
+  <div class="card"><h2><span class="num">2</span>PDF erstellen und teilen</h2>
+  <p style="margin-top:0">Tippen Sie auf den Knopf. Es öffnet sich das Teilen-Menü Ihres Handys.</p>
+  <button class="btn pri big" data-a="send">PDF erstellen und teilen</button>
+  <p class="hint">Am Computer? <button class="lnk" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button></p></div>
+  <div class="card"><h2><span class="num">3</span>An ${esc(CONFIG.firma)} senden</h2>
+  <p style="margin-top:0">Wählen Sie im Teilen-Menü <b>Mail</b> oder <b>WhatsApp</b>, tragen Sie diesen Empfänger ein und senden Sie die Nachricht ab. Erst dann ist das Protokoll bei uns.</p>
+  ${empfaenger()}</div>
+  <p class="hint">Ihr Entwurf bleibt auf diesem Gerät gespeichert, bis Sie das Senden bestätigen. <button class="lnk" data-a="deldraft">Entwurf löschen</button></p>`;
+}
+function vDone() {
+  return `<section class="hero"><h1>Haben Sie das PDF gesendet?</h1>
+  <p>Das Protokoll ist erst bei ${esc(CONFIG.firma)}, wenn Sie die E-Mail oder WhatsApp-Nachricht mit dem PDF abgeschickt haben.</p></section>
+  <div class="card">${empfaenger()}</div>
+  <div class="row"><button class="btn pri big" data-a="sent">Ja, gesendet</button><button class="btn" data-a="send">Nochmals teilen</button><button class="btn" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button><button class="btn" data-a="back3">Zurück zum Protokoll</button></div>`;
+}
+function vThanks() {
+  return `<section class="hero"><h1>Vielen Dank!</h1><p>Wir prüfen Ihre Angaben und senden Ihnen das von beiden Seiten unterschriebene Protokoll zurück. Ihr Entwurf auf diesem Gerät ist gelöscht.</p></section>
+  <p class="hint">Fragen? ${esc([kEmail(), kTel()].filter(Boolean).join(' · '))}</p>`;
+}
+
+// ----- Prüfung (Vermieterin) -----
+function vReview() {
+  const o = D.objekt;
+  const kd = D.schluessel.filter(s => s.anz && s.erh && String(s.anz).trim() !== String(s.erh).trim());
+  const kmV = D.punkteV.filter(p => p.kM);
+  let h = `<div class="note">Rücksendung von <b>${esc(D.mName || D.mieter.name)}</b>, unterschrieben am ${esc(fmt(D.datum))}${D.ort ? ' in ' + esc(D.ort) : ''}. Fotos sehen Sie im PDF der Mieterschaft.</div>
+  <div class="card"><h2>${esc([o.adresse, o.wohnung].filter(Boolean).join(', ') || 'Übergabeprotokoll')}</h2>
+  ${kd.length ? `<p class="diff">Schlüssel abweichend: ${kd.map(s => esc(s.typ) + ' übergeben ' + esc(s.anz) + ', erhalten ' + esc(s.erh)).join('; ')}</p>` : ''}
+  ${D.zaehler.some(z => z.standM) ? `<p class="hint">Von der Mieterschaft abgelesen: ${D.zaehler.filter(z => z.standM).map(z => esc(z.art) + ' ' + esc(z.standM)).join(', ')}</p>` : ''}
+  ${D.allgM ? `<div class="hint">Allgemeine Bemerkungen der Mieterschaft</div><p style="margin:4px 0 0;white-space:pre-wrap">${esc(D.allgM)}</p>` : '<p class="hint" style="margin:0">Keine allgemeinen Bemerkungen der Mieterschaft.</p>'}</div>
+  ${kmV.length ? `<div class="card"><h2>Kommentare zu Ihren Einträgen</h2>${kmV.map(p => `<p style="margin:0 0 8px"><b>${esc(pTitel(p))}:</b> ${esc(p.kM)}</p>`).join('')}</div>` : ''}
+  <h2 style="margin-top:20px">Mängel und Hinweise der Mieterschaft</h2>`;
+  if (!D.punkteM.length) h += `<p class="hint">Die Mieterschaft hat keine Einträge erfasst.</p>`;
+  h += D.punkteM.map((p, i) => punktKommentar(p, i, 'Vermieterin', `punkteM.${i}.kV`)).join('');
+  h += `<div class="card">${area('Allgemeiner Kommentar der Vermieterin (optional)', 'sAllg')}</div>
+  <div class="card"><h2>Unterschrift Vermieterin</h2><div class="g2">${fld('Name', 'vName')}${fld('Ort', 'vOrt')}${fld('Datum', 'vDatum', 'type="date"')}</div>
+  <div class="sig"><canvas id="sig" aria-label="Unterschriftsfeld Vermieterin"></canvas><div class="row" style="margin-top:6px"><button class="btn" data-a="sig-clear">Unterschrift löschen</button></div></div></div>
+  <div class="card"><div class="row"><button class="btn pri" data-a="final">Finales PDF erstellen</button></div><p class="hint">Das finale PDF besteht aus dem unveränderten Protokoll der Mieterschaft, Ihrer Unterschrift im Feld der Vermieterin und einer Seite mit Ihren Kommentaren. Senden Sie es an ${esc(D.mieter.email || 'die Mieterschaft')} und setzen Sie sich in CC.</p></div>`;
+  return h;
+}
+
+// ---------- Unterschrift ----------
+function initSigs() {
+  const c = document.getElementById('sig'); if (!c) return;
+  const key = MODE === 'review' ? 'sigV' : 'sigM';
+  const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const x = c.getContext('2d'); x.scale(dpr, dpr); x.lineWidth = 2.2; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = x.fillStyle = '#0b1630';
+  if (D[key]) { const im = new Image(); im.onload = () => x.drawImage(im, 0, 0, r.width, r.height); im.src = D[key]; }
+  let d = false, lx = 0, ly = 0;
+  const pos = e => { const b = c.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  c.onpointerdown = e => { d = true; c.setPointerCapture(e.pointerId); [lx, ly] = pos(e); x.beginPath(); x.arc(lx, ly, 1.1, 0, 7); x.fill(); };
+  c.onpointermove = e => { if (!d) return; const [nx, ny] = pos(e); x.beginPath(); x.moveTo(lx, ly); x.lineTo(nx, ny); x.stroke(); lx = nx; ly = ny; };
+  c.onpointerup = c.onpointercancel = () => { if (!d) return; d = false; D[key] = c.toDataURL('image/png'); dirty = true; draftSave(); };
+}
+
+// ---------- PDF ----------
+const BLUE = [11, 31, 75], SOFT = [238, 241, 247];
+function pdfBase(sub) {
+  const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'mm', format: 'a4' }), M = 15, W = 210;
+  doc.setFillColor(...BLUE); doc.rect(0, 0, W, 24, 'F'); doc.setTextColor(255);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text(Ls(CONFIG.firma), M, 11);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.text('Vermieterin', M, 17);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.text(Ls('Wohnungsübergabeprotokoll'), W - M, 11, { align: 'right' });
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.text(Ls(sub), W - M, 17, { align: 'right' });
+  doc.setTextColor(20);
+  const S = { doc, M, W, y: 31 };
+  const base = { margin: { left: M, right: M, bottom: 18 }, styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 1.6, textColor: 20, lineColor: [205, 210, 222], lineWidth: 0.1, overflow: 'linebreak' }, headStyles: { fillColor: BLUE, textColor: 255, fontStyle: 'bold' }, theme: 'grid' };
+  S.tbl = o => { doc.autoTable(Object.assign({}, base, { startY: S.y }, o)); S.y = doc.lastAutoTable.finalY + 6; };
+  S.h = (t, need = 30) => { if (S.y > 297 - 18 - need) { doc.addPage(); S.y = M + 4; } doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...BLUE); doc.text(Ls(t), M, S.y); doc.setTextColor(20); S.y += 2.5; };
+  S.kv = rows => S.tbl({ body: rows.map(r => r.map(Ls)), columnStyles: { 0: { fontStyle: 'bold', fillColor: SOFT, cellWidth: 34 }, 2: { fontStyle: 'bold', fillColor: SOFT, cellWidth: 34 } } });
+  S.para = (txt, size = 8.5) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(size); const ln = doc.splitTextToSize(Ls(txt), W - 2 * M), lh = size * 0.42; if (S.y + ln.length * lh > 297 - 18) { doc.addPage(); S.y = M + 4; } doc.text(ln, M, S.y + 3); S.y += ln.length * lh + 2; };
+  S.footer = label => { const n = doc.getNumberOfPages(); for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(7.5); doc.setTextColor(120); doc.text(Ls(label), M, 290); doc.text('Seite ' + i + ' von ' + n, W - M, 290, { align: 'right' }); } };
+  return S;
+}
+function angabenRows() {
+  const o = D.objekt, m = D.mieter;
+  return [
+    ['Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].filter(Boolean).join(', '), 'Mieter/in', m.name],
+    ['Adresse', [o.adresse, o.plz].filter(Boolean).join(', '), 'E-Mail', m.email],
+    ['Wohnung / Lage', [o.wohnung, o.stockwerk].filter(Boolean).join(', '), 'Mietbeginn', fmt(D.mietbeginn)],
+    ['Schlüsselübergabe', fmt(D.uebergabe), 'Protokoll erfasst', fmt(D.datum) + (D.ort ? ', ' + D.ort : '')]
+  ];
+}
+const fotoTxt = n => n ? n + ' Foto' + (n > 1 ? 's' : '') + ' im Anhang' : '';
+async function buildMieterPdf() {
+  await needJsPdf();
+  const S = pdfBase('Einzug'), { doc, M, W } = S;
+  doc.setProperties({ title: 'Wohnungsübergabeprotokoll ' + Ls(D.objekt.adresse), author: Ls(D.mName), creator: 'Immobase Wohnungsübergabe' });
+  S.h('Angaben'); S.kv(angabenRows());
+  S.h('Zählerstände');
+  S.tbl({ head: [['Art', 'Zähler-Nr.', 'Stand (Vermieterin)', 'Stand (Mieter/in)']], body: (D.zaehler.length ? D.zaehler : [{ art: '-' }]).map(z => [z.art, z.nr, z.stand, z.standM].map(Ls)) });
+  S.h('Schlüssel');
+  S.tbl({ head: [['Art', 'Nummer / Bezeichnung', 'Anzahl übergeben', 'Anzahl erhalten'].map(Ls)], body: (D.schluessel.length ? D.schluessel : [{ typ: '-' }]).map(s => [s.typ, s.nr, s.anz, s.erh].map(Ls)) });
+  S.h('Allgemeine Bemerkungen');
+  S.tbl({ body: [['Vermieterin', D.allgV || '-'], ['Mieter/in', D.allgM || '-']].map(r => r.map(Ls)), columnStyles: { 0: { fontStyle: 'bold', fillColor: SOFT, cellWidth: 34 } } });
+  const cs = { 0: { cellWidth: 9 }, 1: { cellWidth: 38 }, 2: { cellWidth: 30 }, 3: { cellWidth: 58 } };
+  S.h('Mängel und Hinweise der Vermieterin');
+  if (!D.punkteV.length) S.para('Keine Einträge.', 9);
+  else S.tbl({ head: [['Nr.', 'Titel', 'Raum / Ort', 'Beschreibung', 'Kommentar Mieter/in']], body: D.punkteV.map((p, i) => ['V' + (i + 1), pTitel(p), p.o, p.b, p.kM].map(Ls)), columnStyles: cs });
+  S.h('Mängel und Hinweise der Mieterschaft');
+  if (!D.punkteM.length) S.para('Keine Einträge. Die Wohnung gilt aus Sicht der Mieterschaft als in Ordnung.', 9);
+  else S.tbl({ head: [['Nr.', 'Titel', 'Raum / Ort', 'Beschreibung', 'Fotos']], body: D.punkteM.map((p, i) => ['M' + (i + 1), pTitel(p), p.o, p.b, fotoTxt(p.f.length)].map(Ls)), columnStyles: cs });
+  S.h('Hinweise', 40); hinweise().forEach(t => S.para(t, 8));
+  S.y += 4; if (S.y > 297 - 18 - 55) { doc.addPage(); S.y = M + 4; }
+  S.h('Unterschriften', 50); S.y += 3;
+  const cw = (W - 2 * M - 10) / 2, y0 = S.y;
+  const sigBox = { page: doc.getCurrentPageInfo().pageNumber, x: M, y: y0, w: cw, h: 28 };
+  doc.setDrawColor(120); doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8); doc.setTextColor(150); doc.text(Ls('Wird nach Prüfung durch die Vermieterin ergänzt.'), M, y0 + 16); doc.setTextColor(20);
+  doc.line(M, y0 + 30, M + cw, y0 + 30); doc.setFontSize(8.5); doc.text(Ls('Für die Vermieterin ' + CONFIG.firma), M, y0 + 34);
+  const x2 = M + cw + 10;
+  if (D.sigM) { try { const pr = doc.getImageProperties(D.sigM); const ih = Math.min(28, cw * pr.height / pr.width), iw = ih * pr.width / pr.height; doc.addImage(D.sigM, 'PNG', x2, y0 + 1, iw, ih); } catch (e) { /* ohne Bild */ } }
+  doc.line(x2, y0 + 30, x2 + cw, y0 + 30); doc.setFontSize(8.5);
+  doc.text(Ls('Mieter/in: ' + (D.mName || '')), x2, y0 + 34); doc.setFontSize(7.5); doc.text(Ls([D.ort, fmt(D.datum)].filter(Boolean).join(', ')), x2, y0 + 38);
+  S.y = y0 + 46;
+  const fotos = []; D.punkteM.forEach((p, i) => p.f.forEach((f, fi) => fotos.push({ f, cap: 'M' + (i + 1) + ' ' + pTitel(p) + (p.o ? ' (' + p.o + ')' : '') + (p.f.length > 1 ? ', Foto ' + (fi + 1) : '') })));
+  if (fotos.length) {
+    doc.addPage(); S.y = M + 4; S.h('Fotos der Mieterschaft', 0); S.y += 3;
+    const fw = (W - 2 * M - 8) / 2, fh = 66; let col = 0;
+    fotos.forEach(p => {
+      if (S.y + fh + 12 > 297 - 18) { doc.addPage(); S.y = M + 4; col = 0; }
+      const x = M + col * (fw + 8);
+      try { const pr = doc.getImageProperties(p.f), s = Math.min(fw / pr.width, fh / pr.height); doc.addImage(p.f, 'JPEG', x, S.y, pr.width * s, pr.height * s); } catch (e) { /* Bild übersprungen */ }
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.text(doc.splitTextToSize(Ls(p.cap), fw).slice(0, 2), x, S.y + fh + 3.5);
+      col++; if (col === 2) { col = 0; S.y += fh + 12; }
+    });
+  }
+  S.footer(CONFIG.firma + ' · Übergabeprotokoll · ' + [D.objekt.adresse, D.objekt.wohnung].filter(Boolean).join(', '));
+  const data = JSON.parse(JSON.stringify(D)); data.sigM = ''; data.sigBox = sigBox;
+  data.punkteM.forEach(p => { p.fc = p.f.length; delete p.f; });
+  doc.addMetadata('<immobase:wup>' + MARK_A + bytesToB64(new TextEncoder().encode(JSON.stringify(data))) + MARK_B + '</immobase:wup>', 'https://immobase.ch/ns/wup/3.0/');
+  return doc.output('blob');
+}
+async function buildFinalPdf() {
+  await needJsPdf(); await needPdfLib();
+  const S = pdfBase('Kommentar der Vermieterin'), { doc, M, W } = S;
+  S.h('Kommentar der Vermieterin');
+  S.para('Zum Übergabeprotokoll der Mieterschaft (' + [D.mName || D.mieter.name, fmt(D.datum)].filter(Boolean).join(', ') + '), ' + [D.objekt.adresse, D.objekt.plz, D.objekt.wohnung].filter(Boolean).join(', ') + '.', 9);
+  S.y += 5;
+  S.h('Mängel und Hinweise der Mieterschaft');
+  if (!D.punkteM.length) S.para('Die Mieterschaft hat keine Einträge erfasst.', 9);
+  else S.tbl({ head: [['Nr.', 'Titel', 'Raum / Ort', 'Beschreibung', 'Kommentar Vermieterin']], body: D.punkteM.map((p, i) => ['M' + (i + 1), pTitel(p), p.o, p.b, p.kV || ''].map(Ls)), columnStyles: { 0: { cellWidth: 9 }, 1: { cellWidth: 38 }, 2: { cellWidth: 30 }, 3: { cellWidth: 58 } } });
+  if (D.sAllg) { S.h('Allgemeiner Kommentar'); S.para(D.sAllg, 9); S.y += 2; }
+  S.y += 6; if (S.y > 297 - 18 - 50) { doc.addPage(); S.y = M + 4; }
+  const cw = (W - 2 * M - 10) / 2, y0 = S.y;
+  if (D.sigV) { try { const pr = doc.getImageProperties(D.sigV); const ih = Math.min(28, cw * pr.height / pr.width); doc.addImage(D.sigV, 'PNG', M, y0 + 1, ih * pr.width / pr.height, ih); } catch (e) { /* ohne Bild */ } }
+  doc.setDrawColor(120); doc.setFont('helvetica', 'normal'); doc.line(M, y0 + 30, M + cw, y0 + 30); doc.setFontSize(8.5);
+  doc.text(Ls('Für die Vermieterin ' + CONFIG.firma + (D.vName ? ': ' + D.vName : '')), M, y0 + 34);
+  doc.setFontSize(7.5); doc.text(Ls([D.vOrt, fmt(D.vDatum)].filter(Boolean).join(', ')), M, y0 + 38);
+  S.footer(CONFIG.firma + ' · Anhang: Kommentar der Vermieterin');
+  const stBytes = doc.output('arraybuffer');
+
+  const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+  const pdf = await PDFDocument.load(REVIEW_BYTES, { updateMetadata: false });
+  const b = D.sigBox;
+  if (b && D.sigV && b.page >= 1 && b.page <= pdf.getPageCount()) {
+    const pg = pdf.getPage(b.page - 1), H = pg.getHeight(), k = 72 / 25.4;
+    pg.drawRectangle({ x: b.x * k, y: H - (b.y + 29) * k, width: b.w * k, height: 29 * k, color: rgb(1, 1, 1) });
+    const png = await pdf.embedPng(D.sigV), sc = png.scale(1);
+    const ih = Math.min(b.h, b.w * sc.height / sc.width), iw = ih * sc.width / sc.height;
+    pg.drawImage(png, { x: b.x * k, y: H - (b.y + 1 + ih) * k, width: iw * k, height: ih * k });
+    const f = await pdf.embedFont(StandardFonts.Helvetica);
+    pg.drawText(Ls([D.vName, D.vOrt, fmt(D.vDatum)].filter(Boolean).join(', ') + ' - Kommentar im Anhang'), { x: b.x * k, y: H - (b.y + 38) * k, size: 7.5, font: f, color: rgb(0.1, 0.1, 0.1) });
+  }
+  const sp = await PDFDocument.load(stBytes);
+  (await pdf.copyPages(sp, sp.getPageIndices())).forEach(p => pdf.addPage(p));
+  pdf.setTitle('Wohnungsübergabeprotokoll ' + Ls(D.objekt.adresse) + ' (final)');
+  pdf.setProducer('Immobase Wohnungsübergabe');
+  return new Blob([await pdf.save()], { type: 'application/pdf' });
+}
+async function readReturn(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let s = ''; for (let i = 0; i < buf.length; i += 8192) s += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
+  const i = s.lastIndexOf(MARK_A), j = s.indexOf(MARK_B, i);
+  if (i < 0 || j < 0) throw new Error('In diesem PDF sind keine Protokolldaten enthalten. Bitte das PDF einlesen, das die Mieterschaft mit dieser App erstellt hat.');
+  const data = JSON.parse(new TextDecoder().decode(b64ToBytes(s.slice(i + MARK_A.length, j).replace(/\s+/g, ''))));
+  if (!data || !Array.isArray(data.punkteM)) throw new Error('Die Protokolldaten im PDF sind unvollständig.');
+  if (s.includes('Kommentar der Vermieterin')) toast('Hinweis: Dieses PDF enthält bereits einen Kommentar der Vermieterin.');
+  data.punkteM.forEach(p => { p.kV = p.kV || ''; });
+  return { data, bytes: buf };
+}
+const fbase = () => [D.objekt.adresse || 'Wohnung', D.mName || D.mieter.name || ''].filter(Boolean).join(' ');
+
+// ---------- Ereignisse ----------
+async function withBusy(btn, label, fn) {
+  if (busy) return; busy = true; const old = btn.textContent; btn.disabled = true; btn.textContent = label;
+  try { await fn(); } catch (e) { toast(e.message || 'Es ist ein Fehler aufgetreten.'); console.error(e); }
+  finally { busy = false; if (btn.isConnected) { btn.disabled = false; btn.textContent = old; } }
+}
+function rerender() { const y = scrollY; render(); scrollTo(0, y); }
+function goStep(n) { step = n; render(); scrollTo(0, 0); }
+async function makeLink() { LINK = location.origin + location.pathname + '#d=' + await pack(vorlageForLink(D)); }
+function validateSend() {
+  const probs = [];
+  if (!String(D.mName || '').trim()) probs.push('Name fehlt');
+  if (!D.sigM) probs.push('Unterschrift fehlt');
+  
+  return probs;
+}
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'INPUT') return;
+  const A = b.dataset.a, i = +b.dataset.i;
+  if (A === 'new') { D = newVorlage(); MODE = 'prep'; step = 0; LINK = ''; dirty = true; render(); return scrollTo(0, 0); }
+  if (A === 'readpdf') return $('#pdfin').click();
+  if (A === 'home') {
+    if (dirty && b.dataset.ok !== '1') { b.dataset.ok = '1'; b.textContent = 'Wirklich abbrechen?'; setTimeout(() => { if (b.isConnected) { b.dataset.ok = ''; b.textContent = 'Abbrechen'; } }, 4000); return; }
+    MODE = 'home'; D = null; dirty = false; REVIEW_BYTES = null; history.replaceState(null, '', location.pathname); render(); return scrollTo(0, 0);
+  }
+  if (A === 'step') return goStep(+b.dataset.n);
+  if (A === 'next') return goStep(step + 1);
+  if (A === 'prev') return goStep(step - 1);
+  if (A === 'mklink') return withBusy(b, 'Wird erstellt …', async () => { await makeLink(); step = 3; render(); toast('Link erstellt.'); });
+  if (A === 'copy') { try { await navigator.clipboard.writeText(LINK); toast('Link kopiert.'); } catch (err) { const s = getSelection(), rg = document.createRange(); rg.selectNodeContents($('#linkbox')); s.removeAllRanges(); s.addRange(rg); toast('Link markiert: jetzt kopieren.'); } return; }
+  if (A === 'testm') { LINKV = await unpack(LINK.split('#d=')[1]); D = toMieter(LINKV); const dr = await draftGet(LINKV.id); if (dr && dr.D) D = dr.D; MODE = 'mieter'; step = 0; render(); toast('Ansicht der Mieterschaft (Vorschau).'); return scrollTo(0, 0); }
+  if (A === 'sharelink') { try { await navigator.share({ title: 'Wohnungsübergabe ' + (D.objekt.adresse || ''), url: LINK }); } catch (err) { /* abgebrochen */ } return; }
+  if (A === 'deldraft') {
+    if (b.dataset.ok !== '1') { b.dataset.ok = '1'; b.textContent = 'Wirklich alle Eingaben löschen?'; return; }
+    clearTimeout(draftTimer); await draftDel(D.id); D = toMieter(LINKV); dirty = false; step = 0; DONE = ''; render(); scrollTo(0, 0); toast('Entwurf gelöscht.'); return;
+  }
+  if (A === 'copytxt') { try { await navigator.clipboard.writeText(b.dataset.t); toast('Kopiert: ' + b.dataset.t); } catch (err) { toast(b.dataset.t); } return; }
+  if (A === 'back3') { DONE = ''; step = 3; render(); return scrollTo(0, 0); }
+  if (A === 'sent') { clearTimeout(draftTimer); await draftDel(D.id); dirty = false; DONE = 'thanks'; return render(); }
+  if (A === 'send' || A === 'pcmail') {
+    const probs = validateSend();
+    if (probs.length) { toast(probs.join(' · ')); if (DONE) { DONE = ''; step = 3; render(); } else if (step !== 3) goStep(3); return; }
+    return withBusy(b, 'PDF wird erstellt …', async () => {
+      const keep = D.punkteM; D.punkteM = keep.filter(p => p.t.trim() || p.b.trim() || p.f.length);
+      let blob; try { blob = await buildMieterPdf(); } finally { D.punkteM = keep; }
+      const name = safeName('Uebergabeprotokoll ' + fbase() + ' ' + D.datum) + '.pdf';
+      if (A === 'pcmail') { await download(blob, name); if (kEmail()) { const a = document.createElement('a'); a.href = mailHref(); a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); } toast('PDF ist im Download-Ordner. Bitte an die E-Mail anhängen.'); DONE = 'ask'; return render(); }
+      const res = await shareFile(blob, name, 'Übergabeprotokoll ' + (D.objekt.adresse || ''));
+      if (res === 'downloaded') toast('PDF ist im Download-Ordner. Bitte an ' + (kEmail() || CONFIG.firma) + ' senden.');
+      if (res !== 'aborted') { DONE = 'ask'; render(); }
+    });
+  }
+  if (A === 'final') {
+    if (!D.sigV) return toast('Bitte zuerst unterschreiben.');
+    return withBusy(b, 'PDF wird erstellt …', async () => {
+      const blob = await buildFinalPdf(), name = safeName('Uebergabeprotokoll ' + fbase() + ' final') + '.pdf';
+      const res = await shareFile(blob, name, 'Finales Übergabeprotokoll ' + (D.objekt.adresse || ''));
+      if (res !== 'aborted') { dirty = false; toast(res === 'shared' ? 'Finales PDF geteilt.' : 'Finales PDF erstellt. An die Mieterschaft senden, sich selbst in CC.'); }
+    });
+  }
+  dirty = true;
+  if (A === 'add-p') { const arr = b.dataset.arr; D[arr].push(arr === 'punkteM' ? Object.assign(mkPunkt(), { f: [] }) : mkPunkt()); if (MODE === 'prep') LINK = ''; render(); const c = document.querySelectorAll('.pk'); const last = c[c.length - 1]; if (last) { last.scrollIntoView({ block: 'center' }); last.querySelector('input')?.focus(); } return; }
+  else if (A === 'del-p') { if (b.dataset.ok !== '1') { b.dataset.ok = '1'; toast('Nochmals × tippen, um Eintrag ' + (i + 1) + ' zu entfernen.'); return; } D[b.dataset.arr].splice(i, 1); }
+  else if (A === 'del-foto') D.punkteM[i].f.splice(+b.dataset.f, 1);
+  else if (A === 'add-z') D.zaehler.push({ art: 'Strom', nr: '', stand: '' });
+  else if (A === 'del-z') D.zaehler.splice(i, 1);
+  else if (A === 'add-s') D.schluessel.push({ typ: 'Weitere', nr: '', anz: '' });
+  else if (A === 'del-s') D.schluessel.splice(i, 1);
+  else if (A === 'sig-clear') { D[MODE === 'review' ? 'sigV' : 'sigM'] = ''; }
+  else return;
+  if (MODE === 'prep') LINK = '';
+  draftSave();
+  rerender();
+});
+document.addEventListener('input', e => {
+  const k = e.target.dataset && e.target.dataset.k; if (!k || !D) return;
+  setPath(D, k, e.target.value); dirty = true; draftSave();
+  if (MODE === 'prep' && LINK) { LINK = ''; const lb = $('#linkbox'); if (lb) lb.textContent = 'Geändert: bitte Link neu erstellen.'; bar('prep'); }
+});
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'pdfin') {
+    const f = t.files[0]; t.value = ''; if (!f) return;
+    try { const { data, bytes } = await readReturn(f); D = data; REVIEW_BYTES = bytes; D.vName = D.vName || CONFIG.kontaktName || ''; D.vOrt = D.vOrt || CONFIG.ort; D.vDatum = today(); D.sigV = ''; D.sAllg = ''; MODE = 'review'; dirty = true; render(); scrollTo(0, 0); }
+    catch (err) { toast(err.message || 'PDF konnte nicht gelesen werden.'); }
+    return;
+  }
+  if (t.dataset.foto) {
+    const p = D.punkteM[+t.dataset.foto], fs = [...t.files]; t.value = '';
+    for (const f of fs) { try { p.f.push(await compress(f)); } catch (err) { toast('Ein Bild konnte nicht gelesen werden.'); } }
+    dirty = true; draftSave(); return rerender();
+  }
+  if (t.tagName === 'SELECT' && t.dataset.k && D) { setPath(D, t.dataset.k, t.value); dirty = true; if (MODE === 'prep') LINK = ''; }
+});
+
+async function boot() {
+  const h = location.hash;
+  if (h.startsWith('#d=')) {
+    try {
+      const V = await unpack(h.slice(3)); if (!V || !V.objekt) throw new Error(); LINKV = V; D = toMieter(V); MODE = 'mieter'; step = 0;
+      await draftCleanup();
+      const dr = V.id ? await draftGet(V.id) : null;
+      if (dr && dr.D) { D = dr.D; const t = new Date(dr.saved); setTimeout(() => toast('Ihre Eingaben vom ' + pad(t.getDate()) + '.' + pad(t.getMonth() + 1) + '. ' + pad(t.getHours()) + ':' + pad(t.getMinutes()) + ' wurden wiederhergestellt.'), 300); }
+    }
+    catch (e) { $('#app').innerHTML = `<div class="card"><h2>Link unvollständig</h2><p>Der Link konnte nicht gelesen werden. Bitte öffnen Sie ihn direkt aus der E-Mail oder kopieren Sie ihn vollständig. Bei Problemen wenden Sie sich an ${esc(CONFIG.kontaktEmail || CONFIG.firma)}.</p></div>`; return; }
+  } else MODE = 'home';
+  render();
+}
+window.addEventListener('hashchange', () => { if (!dirty) boot(); });
+boot();
