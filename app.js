@@ -72,7 +72,7 @@ async function download(blob, name) {
 async function shareFile(blob, name, text) {
   const file = new File([blob], name, { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name, text }); return 'shared'; }
+    try { await navigator.share({ files: [file] }); return 'shared'; }
     catch (e) { if (e && e.name === 'AbortError') return 'aborted'; }
   }
   await download(blob, name); return 'downloaded';
@@ -108,7 +108,7 @@ function toMieter(V) {
   const D = JSON.parse(JSON.stringify(V));
   D.punkteV = (D.punkteV || []).map(p => Object.assign({ t: '', o: '', b: '' }, p, { kM: '' }));
   D.zaehler = (D.zaehler || []).map(z => ({ art: z.art || '', nr: z.nr || '', stand: z.stand || '', v: { art: z.art || '', nr: z.nr || '', stand: z.stand || '' } }));
-  D.schluessel = (D.schluessel || []).map(k => ({ typ: [k.typ, k.nr].filter(Boolean).join(' '), anz: k.anz || '', v: { typ: [k.typ, k.nr].filter(Boolean).join(' '), anz: k.anz || '' } }));
+  D.schluessel = (D.schluessel || []).map(k => ({ typ: [k.typ, k.nr].map(x => String(x ?? '').trim()).filter(Boolean).join(' '), anz: k.anz || '', v: { typ: [k.typ, k.nr].map(x => String(x ?? '').trim()).filter(Boolean).join(' '), anz: k.anz || '' } }));
   Object.assign(D, { allgM: '', punkteM: [Object.assign(mkPunkt(), { f: [] })], mName: (D.mieter && D.mieter.name) || '', ort: '', datum: today(), sigM: '' });
   return D;
 }
@@ -229,16 +229,26 @@ function komm(key) {
   const o = D[key + other];
   return `${o ? `<div class="vg" style="margin-top:12px">Kommentar Vermieterin: ${esc(o)}</div>` : ''}<label class="f" style="margin-top:12px">Kommentar ${me === 'V' ? 'Vermieterin' : 'Mieter/in'} (optional)<input data-k="${key}${me}" value="${esc(D[key + me] || '')}"></label>`;
 }
+function einheit(art) {
+  const a = String(art || '').toLowerCase();
+  if (/heizkosten|hkv/.test(a)) return 'Einheiten';
+  if (/strom|elektr|wärme|waerme/.test(a)) return 'kWh';
+  if (/wasser|gas/.test(a)) return 'm³';
+  return '';
+}
+const mitEinheit = z => z.stand ? z.stand + (einheit(z.art) ? ' ' + einheit(z.art) : '') : '';
 function listen(intro) {
   return `<div class="card"><h2>Zähler</h2>${intro ? `<p class="hint" style="margin-top:0">${intro}</p>` : ''}
-  ${D.zaehler.map((z, i) => `<div class="lrow z3"><input class="in" list="zart" data-k="zaehler.${i}.art" value="${esc(z.art)}" placeholder="Zählerart" aria-label="Zählerart">
-  <input class="in" data-k="zaehler.${i}.nr" value="${esc(z.nr)}" placeholder="Zählernummer" aria-label="Zählernummer"><input class="in" data-k="zaehler.${i}.stand" value="${esc(z.stand)}" inputmode="decimal" placeholder="Zählerstand" aria-label="Zählerstand">
-  <button class="x" data-a="del-z" data-i="${i}" aria-label="Zähler entfernen">×</button></div>`).join('')}
+  ${D.zaehler.map((z, i) => `<div class="lrow z3">
+  <label class="f sm">Zählerart<input class="in" list="zart" data-k="zaehler.${i}.art" value="${esc(z.art)}" placeholder="z. B. Strom"></label>
+  <label class="f sm">Zählernummer<input class="in" data-k="zaehler.${i}.nr" value="${esc(z.nr)}" placeholder="auf dem Zähler"></label>
+  <label class="f sm">Zählerstand<span class="unit"><input class="in" data-k="zaehler.${i}.stand" value="${esc(z.stand)}" inputmode="decimal" placeholder="ablesen"><span id="u-${i}">${esc(einheit(z.art))}</span></span></label>
+  <button class="x" data-a="del-z" data-i="${i}" aria-label="Zähler ${i + 1} entfernen">×</button></div>`).join('')}
   <button class="btn" data-a="add-z">Zähler hinzufügen</button>${komm('zK')}</div>
   <div class="card"><h2>Schlüssel</h2>
-  ${D.schluessel.map((k, i) => `<div class="lrow k2"><input class="in" data-k="schluessel.${i}.typ" value="${esc(k.typ)}" placeholder="Bezeichnung, z. B. Wohnungsschlüssel" aria-label="Bezeichnung">
-  <input class="in" data-k="schluessel.${i}.anz" value="${esc(k.anz)}" inputmode="numeric" placeholder="Anzahl" aria-label="Anzahl">
-  <button class="x" data-a="del-s" data-i="${i}" aria-label="Schlüssel entfernen">×</button></div>`).join('')}
+  ${D.schluessel.map((k, i) => `<div class="lrow k2"><label class="f sm">Bezeichnung<input class="in" data-k="schluessel.${i}.typ" value="${esc(k.typ)}" placeholder="z. B. Wohnungsschlüssel"></label>
+  <label class="f sm">Anzahl<input class="in" data-k="schluessel.${i}.anz" value="${esc(k.anz)}" inputmode="numeric"></label>
+  <button class="x" data-a="del-s" data-i="${i}" aria-label="Schlüssel ${i + 1} entfernen">×</button></div>`).join('')}
   <button class="btn" data-a="add-s">Schlüssel hinzufügen</button>${komm('sK')}</div>`;
 }
 function p2() { return listen('Zählerstand leer lassen, wenn Sie ihn nicht kennen. Die Mieterschaft trägt ihn ein.'); }
@@ -250,8 +260,8 @@ function p3() {
   if (!LINK) h += `<button class="btn pri" data-a="mklink">Link erstellen</button>`;
   else {
     const subj = 'Wohnungsübergabe ' + (D.objekt.adresse || '') + ': Übergabeprotokoll';
-    const body = `Guten Tag ${D.mieter.name || ''}\n\nBitte prüfen Sie Ihre Wohnung (${[D.objekt.adresse, D.objekt.wohnung].filter(Boolean).join(', ')}) und halten Sie im Übergabeprotokoll fest, was nicht in Ordnung ist. Das Protokoll öffnen Sie über diesen Link, am besten auf dem Handy:\n\n${LINK}\n\nAm Schluss unterschreiben Sie und senden das Protokoll als PDF an ${D.kontakt.email || 'uns'} zurück${D.frist ? ', bitte bis ' + fmt(D.frist) : ''}.\n\nFreundliche Grüsse\n${D.kontakt.name || CONFIG.firma}`;
-    const waText = `Guten Tag ${D.mieter.name || ''}, hier der Link zum Übergabeprotokoll für ${[D.objekt.adresse, D.objekt.wohnung].filter(Boolean).join(', ')}. Bitte ausfüllen, unterschreiben und als PDF an ${D.kontakt.email || 'uns'} zurücksenden${D.frist ? ' (bis ' + fmt(D.frist) + ')' : ''}:\n${LINK}\n\nFreundliche Grüsse, ${D.kontakt.name || CONFIG.firma}`;
+    const body = `Guten Tag ${D.mieter.name || ''}\n\nBitte prüfen Sie Ihre Wohnung (${[D.objekt.adresse, D.objekt.wohnung].map(x => String(x ?? '').trim()).filter(Boolean).join(', ')}) und halten Sie im Übergabeprotokoll fest, was nicht in Ordnung ist. Das Protokoll öffnen Sie über diesen Link, am besten auf dem Handy:\n\n${LINK}\n\nAm Schluss unterschreiben Sie und senden das Protokoll als PDF an ${D.kontakt.email || 'uns'} zurück${D.frist ? ', bitte bis ' + fmt(D.frist) : ''}.\n\nFreundliche Grüsse\n${D.kontakt.name || CONFIG.firma}`;
+    const waText = `Guten Tag ${D.mieter.name || ''}, hier der Link zum Übergabeprotokoll für ${[D.objekt.adresse, D.objekt.wohnung].map(x => String(x ?? '').trim()).filter(Boolean).join(', ')}. Bitte ausfüllen, unterschreiben und als PDF an ${D.kontakt.email || 'uns'} zurücksenden${D.frist ? ' (bis ' + fmt(D.frist) + ')' : ''}:\n${LINK}\n\nFreundliche Grüsse, ${D.kontakt.name || CONFIG.firma}`;
     h += `<div class="linkbox" id="linkbox">${esc(LINK)}</div><p class="hint">Länge: ${LINK.length} Zeichen</p>
     <div class="row"><button class="btn pri" data-a="copy">Link kopieren</button>
     <a class="btn" href="mailto:${encodeURIComponent(D.mieter.email || '')}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}">E-Mail an Mieterschaft öffnen</a>
@@ -268,17 +278,17 @@ function m0() {
   const o = D.objekt;
   return `<section class="hero"><h1>Übergabeprotokoll Ihrer Wohnung</h1>
   <p>Bitte prüfen Sie die Wohnung und halten Sie fest, was nicht in Ordnung ist, wenn möglich mit Foto. Zu den Einträgen der Vermieterin können Sie einen Kommentar schreiben. Am Schluss unterschreiben Sie und senden das Protokoll als PDF an ${esc(CONFIG.firma)}.</p></section>
-  <div class="card"><h2>In drei Schritten</h2><ol class="three"><li><b>Mängel erfassen</b>, wenn möglich mit Foto. Zu den Einträgen der Vermieterin können Sie etwas anmerken.</li><li><b>Unterschreiben</b> mit dem Finger.</li><li><b>PDF senden</b> per Mail oder WhatsApp an ${esc([kEmail(), kTel()].filter(Boolean).join(' bzw. ') || CONFIG.firma)}${D.frist ? ', bitte bis ' + esc(fmt(D.frist)) : ''}.</li></ol></div>
+  <div class="card"><h2>In drei Schritten</h2><ol class="three"><li><b>Mängel erfassen</b>, wenn möglich mit Foto. Zu den Einträgen der Vermieterin können Sie etwas anmerken.</li><li><b>Unterschreiben</b> mit dem Finger.</li><li><b>PDF senden</b> per Mail oder WhatsApp an ${esc([kEmail(), kTel()].map(x => String(x ?? '').trim()).filter(Boolean).join(' bzw. ') || CONFIG.firma)}${D.frist ? ', bitte bis ' + esc(fmt(D.frist)) : ''}.</li></ol></div>
   <div class="card legal"><h2 style="color:var(--ink);font-size:18px">Umgang mit Ihren Daten</h2>
   <p>Ihre Eingaben und Fotos werden nur auf Ihrem Gerät verarbeitet und nicht an einen Server übermittelt.</p>
   <p>Bis zum Senden speichert Ihr Browser einen Entwurf, damit Sie später weitermachen können. Er wird gelöscht, sobald Sie das Senden bestätigen, spätestens nach ${DRAFT_DAYS} Tagen.</p>
   <p>Die Immobase AG erhält Ihre Angaben erst, wenn Sie das PDF selbst senden. Sie verwendet sie nur zur Dokumentation des Mietverhältnisses.</p>
   <p>Die Seite wird über GitHub Pages bereitgestellt. Dabei fallen technische Zugriffsdaten wie die IP-Adresse an.</p></div>
   <div class="card"><h2>Angaben</h2><div class="g2">
-  ${ro('Adresse', [o.adresse, o.plz].filter(Boolean).join(', '))}${ro('Wohnung', [o.wohnung, o.stockwerk].filter(Boolean).join(', '))}
-  ${ro('Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].filter(Boolean).join(', '))}${ro('Mieter/in', D.mieter.name)}
+  ${ro('Adresse', [o.adresse, o.plz].map(x => String(x ?? '').trim()).filter(Boolean).join(', '))}${ro('Wohnung', [o.wohnung, o.stockwerk].map(x => String(x ?? '').trim()).filter(Boolean).join(', '))}
+  ${ro('Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].map(x => String(x ?? '').trim()).filter(Boolean).join(', '))}${ro('Mieter/in', D.mieter.name)}
   ${ro('Mietbeginn', fmt(D.mietbeginn))}${ro('Schlüsselübergabe', fmt(D.uebergabe))}
-  ${ro('Bitte zurücksenden bis', fmt(D.frist))}${ro('Kontakt Vermieterin', [D.kontakt.name, D.kontakt.email, D.kontakt.tel].filter(Boolean).join(' · '))}
+  ${ro('Bitte zurücksenden bis', fmt(D.frist))}${ro('Kontakt Vermieterin', [D.kontakt.name, D.kontakt.email, D.kontakt.tel].map(x => String(x ?? '').trim()).filter(Boolean).join(' · '))}
   </div></div>`;
 }
 function m1() {
@@ -309,7 +319,7 @@ function mSum() {
   return `<p class="hint">Bitte prüfen Sie alles. Mit «Bearbeiten» springen Sie zum jeweiligen Schritt zurück.</p>
   ${sumSec('Einträge der Vermieterin', 1, (D.allgV ? line('Allgemein', D.allgV) : '') + (pv.length ? pv.map((p, i) => ent(p, 'V', i, p.kM)).join('') : '<p class="hint" style="margin:0">Keine Einträge.</p>'))}
   ${sumSec('Ihre Mängel und Hinweise', 1, (D.allgM ? line('Allgemein', D.allgM) : '') + (pm.length ? pm.map((p, i) => ent(p, 'M', i, '')).join('') : '<p class="hint" style="margin:0">Keine Einträge. Die Wohnung gilt damit als in Ordnung.</p>'))}
-  ${sumSec('Zähler', 2, (D.zaehler.length ? `<table class="t"><thead><tr><th>Zählerart</th><th>Nummer</th><th>Stand</th></tr></thead><tbody>${D.zaehler.map(z => `<tr><td>${esc(z.art)}</td><td>${esc(z.nr)}</td><td>${z.stand ? esc(z.stand) : '<span class="diff">fehlt</span>'}</td></tr>`).join('')}</tbody></table>` : '<p class="hint" style="margin:0">Keine Zähler.</p>') + line('Kommentar Vermieterin', D.zKV) + line('Ihr Kommentar', D.zKM))}
+  ${sumSec('Zähler', 2, (D.zaehler.length ? `<table class="t"><thead><tr><th>Zählerart</th><th>Nummer</th><th>Stand</th></tr></thead><tbody>${D.zaehler.map(z => `<tr><td>${esc(z.art)}</td><td>${esc(z.nr)}</td><td>${z.stand ? esc(mitEinheit(z)) : '<span class="diff">fehlt</span>'}</td></tr>`).join('')}</tbody></table>` : '<p class="hint" style="margin:0">Keine Zähler.</p>') + line('Kommentar Vermieterin', D.zKV) + line('Ihr Kommentar', D.zKM))}
   ${sumSec('Schlüssel', 2, (D.schluessel.length ? `<table class="t"><thead><tr><th>Bezeichnung</th><th>Anzahl</th></tr></thead><tbody>${D.schluessel.map(k => `<tr><td>${esc(k.typ)}</td><td>${esc(k.anz)}</td></tr>`).join('')}</tbody></table>` : '<p class="hint" style="margin:0">Keine Schlüssel.</p>') + line('Kommentar Vermieterin', D.sKV) + line('Ihr Kommentar', D.sKM))}`;
 }
 const kEmail = () => D.kontakt.email || CONFIG.kontaktEmail;
@@ -339,7 +349,7 @@ function vDone() {
 }
 function vThanks() {
   return `<section class="hero"><h1>Vielen Dank!</h1><p>Wir prüfen Ihre Angaben und senden Ihnen das von beiden Seiten unterschriebene Protokoll zurück. Ihr Entwurf auf diesem Gerät ist gelöscht.</p></section>
-  <p class="hint">Fragen? ${esc([kEmail(), kTel()].filter(Boolean).join(' · '))}</p>`;
+  <p class="hint">Fragen? ${esc([kEmail(), kTel()].map(x => String(x ?? '').trim()).filter(Boolean).join(' · '))}</p>`;
 }
 
 // ----- Prüfung (Vermieterin) -----
@@ -349,9 +359,9 @@ function vReview() {
   const zs = D.zaehler.filter(z => z.stand && (!z.v || z.v.stand !== z.stand));
   const kmV = D.punkteV.filter(p => p.kM);
   let h = `<div class="note">Rücksendung von <b>${esc(D.mName || D.mieter.name)}</b>, unterschrieben am ${esc(fmt(D.datum))}${D.ort ? ' in ' + esc(D.ort) : ''}. Fotos sehen Sie im PDF der Mieterschaft.</div>
-  <div class="card"><h2>${esc([o.adresse, o.wohnung].filter(Boolean).join(', ') || 'Übergabeprotokoll')}</h2>
+  <div class="card"><h2>${esc([o.adresse, o.wohnung].map(x => String(x ?? '').trim()).filter(Boolean).join(', ') || 'Übergabeprotokoll')}</h2>
   ${kd.length ? `<p class="diff">Schlüssel abweichend: ${kd.map(k => esc(k.typ) + ': von Ihnen ' + esc(k.v.anz) + ', Mieterschaft ' + esc(k.anz || '0')).join('; ')}</p>` : ''}
-  ${zs.length ? `<p class="hint">Zählerstände der Mieterschaft: ${zs.map(z => esc(z.art) + (z.nr ? ' (' + esc(z.nr) + ')' : '') + ' ' + esc(z.stand)).join(', ')}</p>` : ''}
+  ${zs.length ? `<p class="hint">Zählerstände der Mieterschaft: ${zs.map(z => esc(z.art) + (z.nr ? ' (' + esc(z.nr) + ')' : '') + ' ' + esc(mitEinheit(z))).join(', ')}</p>` : ''}
   ${D.zKM ? `<p><b>Kommentar Mieterschaft zu den Zählern:</b> ${esc(D.zKM)}</p>` : ''}${D.sKM ? `<p><b>Kommentar Mieterschaft zu den Schlüsseln:</b> ${esc(D.sKM)}</p>` : ''}
   ${D.allgM ? `<div class="hint">Allgemeine Bemerkungen der Mieterschaft</div><p style="margin:4px 0 0;white-space:pre-wrap">${esc(D.allgM)}</p>` : '<p class="hint" style="margin:0">Keine allgemeinen Bemerkungen der Mieterschaft.</p>'}</div>
   ${kmV.length ? `<div class="card"><h2>Kommentare zu Ihren Einträgen</h2>${kmV.map(p => `<p style="margin:0 0 8px"><b>${esc(pTitel(p))}:</b> ${esc(p.kM)}</p>`).join('')}</div>` : ''}
@@ -366,6 +376,12 @@ function vReview() {
 }
 
 // ---------- Unterschrift ----------
+function sigOut(c) {
+  const w = 600, h = Math.round(w * c.height / c.width), o = document.createElement('canvas'); o.width = w; o.height = h;
+  const x = o.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(c, 0, 0, w, h);
+  return o.toDataURL('image/jpeg', 0.85);
+}
+const imgFmt = d => String(d).startsWith('data:image/png') ? 'PNG' : 'JPEG';
 function initSigs() {
   const c = document.getElementById('sig'); if (!c) return;
   const key = MODE === 'review' ? 'sigV' : 'sigM';
@@ -377,7 +393,7 @@ function initSigs() {
   const pos = e => { const b = c.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   c.onpointerdown = e => { d = true; c.setPointerCapture(e.pointerId); [lx, ly] = pos(e); x.beginPath(); x.arc(lx, ly, 1.1, 0, 7); x.fill(); };
   c.onpointermove = e => { if (!d) return; const [nx, ny] = pos(e); x.beginPath(); x.moveTo(lx, ly); x.lineTo(nx, ny); x.stroke(); lx = nx; ly = ny; };
-  c.onpointerup = c.onpointercancel = () => { if (!d) return; d = false; D[key] = c.toDataURL('image/png'); dirty = true; draftSave(); };
+  c.onpointerup = c.onpointercancel = () => { if (!d) return; d = false; D[key] = sigOut(c); dirty = true; draftSave(); };
 }
 
 // ---------- PDF ----------
@@ -402,9 +418,9 @@ function pdfBase(sub) {
 function angabenRows() {
   const o = D.objekt, m = D.mieter;
   return [
-    ['Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].filter(Boolean).join(', '), 'Mieter/in', m.name],
-    ['Adresse', [o.adresse, o.plz].filter(Boolean).join(', '), 'E-Mail', m.email],
-    ['Wohnung / Lage', [o.wohnung, o.stockwerk].filter(Boolean).join(', '), 'Mietbeginn', fmt(D.mietbeginn)],
+    ['Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].map(x => String(x ?? '').trim()).filter(Boolean).join(', '), 'Mieter/in', m.name],
+    ['Adresse', [o.adresse, o.plz].map(x => String(x ?? '').trim()).filter(Boolean).join(', '), 'E-Mail', m.email],
+    ['Wohnung / Lage', [o.wohnung, o.stockwerk].map(x => String(x ?? '').trim()).filter(Boolean).join(', '), 'Mietbeginn', fmt(D.mietbeginn)],
     ['Schlüsselübergabe', fmt(D.uebergabe), 'Protokoll erfasst', fmt(D.datum) + (D.ort ? ', ' + D.ort : '')]
   ];
 }
@@ -421,7 +437,7 @@ async function buildMieterPdf() {
   S.h('Angaben'); S.kv(angabenRows());
   S.h('Zählerstände');
   const chg = (now, was) => was && String(was).trim() !== String(now).trim() ? now + ' (Vermieterin: ' + was + ')' : now;
-  S.tbl({ head: [['Zählerart', 'Zählernummer', 'Zählerstand']].map(r => r.map(Ls)), body: (D.zaehler.length ? D.zaehler : [{ art: '-' }]).map(z => [z.art, z.nr, chg(z.stand || '', z.v && z.v.stand)].map(Ls)) });
+  S.tbl({ head: [['Zählerart', 'Zählernummer', 'Zählerstand']].map(r => r.map(Ls)), body: (D.zaehler.length ? D.zaehler : [{ art: '-' }]).map(z => [z.art, z.nr, chg(mitEinheit(z), z.v && z.v.stand && mitEinheit({ art: z.art, stand: z.v.stand }))].map(Ls)) });
   kommPdf(S, D.zKV, D.zKM);
   S.h('Schlüssel');
   S.tbl({ head: [['Bezeichnung', 'Anzahl']].map(r => r.map(Ls)), body: (D.schluessel.length ? D.schluessel : [{ typ: '-' }]).map(k => [k.typ, chg(k.anz || '', k.v && k.v.anz)].map(Ls)), columnStyles: { 1: { cellWidth: 60 } } });
@@ -444,23 +460,32 @@ async function buildMieterPdf() {
   doc.setFontSize(8); doc.setTextColor(150); doc.text(Ls('Wird nach Prüfung durch die Vermieterin ergänzt.'), M, y0 + 16); doc.setTextColor(20);
   doc.line(M, y0 + 30, M + cw, y0 + 30); doc.setFontSize(8.5); doc.text(Ls('Für die Vermieterin ' + CONFIG.firma), M, y0 + 34);
   const x2 = M + cw + 10;
-  if (D.sigM) { try { const pr = doc.getImageProperties(D.sigM); const ih = Math.min(28, cw * pr.height / pr.width), iw = ih * pr.width / pr.height; doc.addImage(D.sigM, 'PNG', x2, y0 + 1, iw, ih); } catch (e) { /* ohne Bild */ } }
+  if (D.sigM) { try { const pr = doc.getImageProperties(D.sigM); const ih = Math.min(28, cw * pr.height / pr.width), iw = ih * pr.width / pr.height; doc.addImage(D.sigM, imgFmt(D.sigM), x2, y0 + 1, iw, ih); } catch (e) { /* ohne Bild */ } }
   doc.line(x2, y0 + 30, x2 + cw, y0 + 30); doc.setFontSize(8.5);
-  doc.text(Ls('Mieter/in: ' + (D.mName || '')), x2, y0 + 34); doc.setFontSize(7.5); doc.text(Ls([D.ort, fmt(D.datum)].filter(Boolean).join(', ')), x2, y0 + 38);
+  doc.text(Ls('Mieter/in: ' + (D.mName || '')), x2, y0 + 34); doc.setFontSize(7.5); doc.text(Ls([D.ort, fmt(D.datum)].map(x => String(x ?? '').trim()).filter(Boolean).join(', ')), x2, y0 + 38);
   S.y = y0 + 46;
-  const fotos = []; D.punkteM.forEach((p, i) => p.f.forEach((f, fi) => fotos.push({ f, cap: 'M' + (i + 1) + ' ' + pTitel(p) + (p.o ? ' (' + p.o + ')' : '') + (p.f.length > 1 ? ', Foto ' + (fi + 1) : '') })));
-  if (fotos.length) {
-    doc.addPage(); S.y = M + 4; S.h('Fotos der Mieterschaft', 0); S.y += 3;
-    const fw = (W - 2 * M - 8) / 2, fh = 66; let col = 0;
-    fotos.forEach(p => {
-      if (S.y + fh + 12 > 297 - 18) { doc.addPage(); S.y = M + 4; col = 0; }
-      const x = M + col * (fw + 8);
-      try { const pr = doc.getImageProperties(p.f), s = Math.min(fw / pr.width, fh / pr.height); doc.addImage(p.f, 'JPEG', x, S.y, pr.width * s, pr.height * s); } catch (e) { /* Bild übersprungen */ }
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.text(doc.splitTextToSize(Ls(p.cap), fw).slice(0, 2), x, S.y + fh + 3.5);
-      col++; if (col === 2) { col = 0; S.y += fh + 12; }
+  const mitFoto = D.punkteM.map((p, i) => ({ p, i })).filter(x => x.p.f.length);
+  if (mitFoto.length) {
+    doc.addPage(); S.y = M + 4; S.h('Fotos der Mieterschaft', 0); S.y += 4;
+    const maxW = W - 2 * M, maxH = 110, bottom = 297 - 18;
+    mitFoto.forEach(({ p, i }) => {
+      if (S.y + 30 > bottom) { doc.addPage(); S.y = M + 4; }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(20);
+      doc.text(Ls('M' + (i + 1) + '  ' + pTitel(p) + (p.o.trim() ? ' · ' + p.o.trim() : '')), M, S.y + 3); S.y += 6;
+      if (p.b.trim()) { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); const ln = doc.splitTextToSize(Ls(p.b.trim()), maxW).slice(0, 4); doc.text(ln, M, S.y + 2); S.y += ln.length * 3.8 + 2; }
+      p.f.forEach((f, fi) => {
+        let iw = maxW, ih = maxH;
+        try { const pr = doc.getImageProperties(f), sc = Math.min(maxW / pr.width, maxH / pr.height); iw = pr.width * sc; ih = pr.height * sc; } catch (e) { return; }
+        if (S.y + ih + 8 > bottom) { doc.addPage(); S.y = M + 4; }
+        try { doc.addImage(f, 'JPEG', M, S.y, iw, ih); doc.setDrawColor(205, 210, 222); doc.rect(M, S.y, iw, ih); } catch (e) { /* Bild übersprungen */ }
+        S.y += ih + 2;
+        if (p.f.length > 1) { doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(110); doc.text('Foto ' + (fi + 1) + ' von ' + p.f.length, M, S.y + 2.5); doc.setTextColor(20); S.y += 4; }
+        S.y += 4;
+      });
+      S.y += 4;
     });
   }
-  S.footer(CONFIG.firma + ' · Übergabeprotokoll · ' + [D.objekt.adresse, D.objekt.wohnung].filter(Boolean).join(', '));
+  S.footer(CONFIG.firma + ' · Übergabeprotokoll · ' + [D.objekt.adresse, D.objekt.wohnung].map(x => String(x ?? '').trim()).filter(Boolean).join(', '));
   const data = JSON.parse(JSON.stringify(D)); data.sigM = ''; data.sigBox = sigBox;
   data.punkteM.forEach(p => { p.fc = p.f.length; delete p.f; });
   doc.addMetadata('<immobase:wup>' + MARK_A + bytesToB64(new TextEncoder().encode(JSON.stringify(data))) + MARK_B + '</immobase:wup>', 'https://immobase.ch/ns/wup/3.0/');
@@ -470,7 +495,7 @@ async function buildFinalPdf() {
   await needJsPdf(); await needPdfLib();
   const S = pdfBase('Kommentar der Vermieterin'), { doc, M, W } = S;
   S.h('Kommentar der Vermieterin');
-  S.para('Zum Übergabeprotokoll der Mieterschaft (' + [D.mName || D.mieter.name, fmt(D.datum)].filter(Boolean).join(', ') + '), ' + [D.objekt.adresse, D.objekt.plz, D.objekt.wohnung].filter(Boolean).join(', ') + '.', 9);
+  S.para('Zum Übergabeprotokoll der Mieterschaft (' + [D.mName || D.mieter.name, fmt(D.datum)].map(x => String(x ?? '').trim()).filter(Boolean).join(', ') + '), ' + [D.objekt.adresse, D.objekt.plz, D.objekt.wohnung].map(x => String(x ?? '').trim()).filter(Boolean).join(', ') + '.', 9);
   S.y += 5;
   S.h('Mängel und Hinweise der Mieterschaft');
   if (!D.punkteM.length) S.para('Die Mieterschaft hat keine Einträge erfasst.', 9);
@@ -478,10 +503,10 @@ async function buildFinalPdf() {
   if (D.sAllg) { S.h('Allgemeiner Kommentar'); S.para(D.sAllg, 9); S.y += 2; }
   S.y += 6; if (S.y > 297 - 18 - 50) { doc.addPage(); S.y = M + 4; }
   const cw = (W - 2 * M - 10) / 2, y0 = S.y;
-  if (D.sigV) { try { const pr = doc.getImageProperties(D.sigV); const ih = Math.min(28, cw * pr.height / pr.width); doc.addImage(D.sigV, 'PNG', M, y0 + 1, ih * pr.width / pr.height, ih); } catch (e) { /* ohne Bild */ } }
+  if (D.sigV) { try { const pr = doc.getImageProperties(D.sigV); const ih = Math.min(28, cw * pr.height / pr.width); doc.addImage(D.sigV, imgFmt(D.sigV), M, y0 + 1, ih * pr.width / pr.height, ih); } catch (e) { /* ohne Bild */ } }
   doc.setDrawColor(120); doc.setFont('helvetica', 'normal'); doc.line(M, y0 + 30, M + cw, y0 + 30); doc.setFontSize(8.5);
   doc.text(Ls('Für die Vermieterin ' + CONFIG.firma + (D.vName ? ': ' + D.vName : '')), M, y0 + 34);
-  doc.setFontSize(7.5); doc.text(Ls([D.vOrt, fmt(D.vDatum)].filter(Boolean).join(', ')), M, y0 + 38);
+  doc.setFontSize(7.5); doc.text(Ls([D.vOrt, fmt(D.vDatum)].map(x => String(x ?? '').trim()).filter(Boolean).join(', ')), M, y0 + 38);
   S.footer(CONFIG.firma + ' · Anhang: Kommentar der Vermieterin');
   const stBytes = doc.output('arraybuffer');
 
@@ -491,11 +516,11 @@ async function buildFinalPdf() {
   if (b && D.sigV && b.page >= 1 && b.page <= pdf.getPageCount()) {
     const pg = pdf.getPage(b.page - 1), H = pg.getHeight(), k = 72 / 25.4;
     pg.drawRectangle({ x: b.x * k, y: H - (b.y + 29) * k, width: b.w * k, height: 29 * k, color: rgb(1, 1, 1) });
-    const png = await pdf.embedPng(D.sigV), sc = png.scale(1);
+    const png = imgFmt(D.sigV) === 'PNG' ? await pdf.embedPng(D.sigV) : await pdf.embedJpg(D.sigV), sc = png.scale(1);
     const ih = Math.min(b.h, b.w * sc.height / sc.width), iw = ih * sc.width / sc.height;
     pg.drawImage(png, { x: b.x * k, y: H - (b.y + 1 + ih) * k, width: iw * k, height: ih * k });
     const f = await pdf.embedFont(StandardFonts.Helvetica);
-    pg.drawText(Ls([D.vName, D.vOrt, fmt(D.vDatum)].filter(Boolean).join(', ') + ' - Kommentar im Anhang'), { x: b.x * k, y: H - (b.y + 38) * k, size: 7.5, font: f, color: rgb(0.1, 0.1, 0.1) });
+    pg.drawText(Ls([D.vName, D.vOrt, fmt(D.vDatum)].map(x => String(x ?? '').trim()).filter(Boolean).join(', ') + ' - Kommentar im Anhang'), { x: b.x * k, y: H - (b.y + 38) * k, size: 7.5, font: f, color: rgb(0.1, 0.1, 0.1) });
   }
   const sp = await PDFDocument.load(stBytes);
   (await pdf.copyPages(sp, sp.getPageIndices())).forEach(p => pdf.addPage(p));
@@ -514,7 +539,7 @@ async function readReturn(file) {
   data.punkteM.forEach(p => { p.kV = p.kV || ''; });
   return { data, bytes: buf };
 }
-const fbase = () => [D.objekt.adresse || 'Wohnung', D.mName || D.mieter.name || ''].filter(Boolean).join(' ');
+const fbase = () => [D.objekt.adresse || 'Wohnung', D.mName || D.mieter.name || ''].map(x => String(x ?? '').trim()).filter(Boolean).join(' ');
 
 // ---------- Ereignisse ----------
 async function withBusy(btn, label, fn) {
@@ -594,6 +619,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('input', e => {
   const k = e.target.dataset && e.target.dataset.k; if (!k || !D) return;
   setPath(D, k, e.target.value); dirty = true; draftSave();
+  const mz = k.match(/^zaehler\.(\d+)\.art$/); if (mz) { const u = document.getElementById('u-' + mz[1]); if (u) u.textContent = einheit(e.target.value); }
   if (MODE === 'prep' && LINK) { LINK = ''; const lb = $('#linkbox'); if (lb) lb.textContent = 'Geändert: bitte Link neu erstellen.'; bar('prep'); }
 });
 document.addEventListener('change', async e => {
