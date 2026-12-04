@@ -72,9 +72,10 @@ function needPdfJs() {
   })().catch(e => { pdfjsReady = null; throw e; });
   return pdfjsReady;
 }
-async function showPreview(blob) {
+const IS_MOBILE = (() => { try { const m = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); return m && !!navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] }); } catch (e) { return false; } })();
+async function showPreview(blob, foot) {
   const ov = document.createElement('div'); ov.className = 'ov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'PDF-Vorschau');
-  ov.innerHTML = `<div class="ov-bar"><b>PDF-Vorschau</b><button class="btn" data-a="ov-close">Schliessen</button></div><div class="ov-pages" id="ovp"><p class="hint" style="color:#fff">Vorschau wird geladen …</p></div><div class="ov-foot"><button class="btn" data-a="ov-close">Zurück zum Bearbeiten</button><button class="btn pri" data-a="ov-send">PDF erstellen und teilen</button></div>`;
+  ov.innerHTML = `<div class="ov-bar"><b>PDF-Vorschau</b><button class="btn" data-a="ov-close">Schliessen</button></div><div class="ov-pages" id="ovp"><p class="hint" style="color:#fff">Vorschau wird geladen …</p></div><div class="ov-foot">${foot}</div>`;
   document.body.appendChild(ov); document.body.style.overflow = 'hidden';
   try {
     await needPdfJs();
@@ -99,7 +100,7 @@ async function download(blob, name) {
   a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(u), 5000);
 }
-async function shareFile(blob, name, text) {
+async function shareFile(blob, name) {
   const file = new File([blob], name, { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return 'shared'; }
@@ -194,10 +195,10 @@ function bar(kind) {
   let b = document.querySelector('.bar');
   if (!kind) { if (b) b.remove(); return; }
   if (!b) { b = document.createElement('div'); b.className = 'bar'; document.body.appendChild(b); }
-  if (kind === 'review') { b.innerHTML = `<button class="btn" data-a="home">Abbrechen</button><button class="btn pri" data-a="final">Finales PDF erstellen</button>`; return; }
+  if (kind === 'review') { b.innerHTML = `<button class="btn" data-a="home">Abbrechen</button><button class="btn pri" data-a="fdl">Finales PDF herunterladen</button>`; return; }
   const last = STEPS[kind].length - 1;
   const back = step ? `<button class="btn" data-a="prev">Zurück</button>` : (kind === 'prep' ? `<button class="btn" data-a="home">Abbrechen</button>` : '<span></span>');
-  const next = step < last ? `<button class="btn pri" data-a="next">Weiter: ${STEPS[kind][step + 1]}</button>` : (kind === 'prep' ? `<button class="btn pri" data-a="mklink">${LINK ? 'Link neu erstellen' : 'Link erstellen'}</button>` : `<button class="btn pri" data-a="send">PDF erstellen und teilen</button>`);
+  const next = step < last ? `<button class="btn pri" data-a="next">Weiter: ${STEPS[kind][step + 1]}</button>` : (kind === 'prep' ? `<button class="btn pri" data-a="mklink">${LINK ? 'Link neu erstellen' : 'Link erstellen'}</button>` : (IS_MOBILE ? `<button class="btn pri" data-a="send">PDF erstellen und teilen</button>` : `<button class="btn pri" data-a="pcmail">PDF herunterladen</button>`));
   b.innerHTML = back + next;
 }
 const fld = (lab, k, attrs = '') => `<label class="f">${lab}<input data-k="${k}" value="${esc(getPath(D, k))}" ${attrs}></label>`;
@@ -362,13 +363,12 @@ function m3() {
   return `<div class="card legal"><h2 style="color:var(--ink)">Hinweise</h2>${hinweise().map(t => `<p>${esc(t)}</p>`).join('')}</div>
   <div class="card"><h2><span class="num">1</span>Unterschreiben</h2><div class="g2">${fld('Name, Vorname', 'mName')}${fld('Ort', 'ort')}${fld('Datum', 'datum', 'type="date"')}</div>
   <div class="sig"><canvas id="sig" aria-label="Unterschriftsfeld"></canvas><div class="row" style="margin-top:6px"><button class="btn" data-a="sig-clear">Unterschrift löschen</button><span class="hint">Mit dem Finger oder der Maus unterschreiben.</span></div></div></div>
-  <div class="card"><h2><span class="num">2</span>PDF erstellen und teilen</h2>
-  <p style="margin-top:0">Wenn Sie möchten, schauen Sie das PDF zuerst an. Danach auf «PDF erstellen und teilen» tippen: Es öffnet sich das Teilen-Menü Ihres Handys.</p>
+  <div class="card"><h2><span class="num">2</span>${IS_MOBILE ? 'PDF erstellen und teilen' : 'PDF herunterladen'}</h2>
+  <p style="margin-top:0">Wenn Sie möchten, schauen Sie das PDF zuerst an. ${IS_MOBILE ? 'Danach auf «PDF erstellen und teilen» tippen: Es öffnet sich das Teilen-Menü Ihres Handys.' : 'Danach auf «PDF herunterladen» klicken. Das PDF landet im Download-Ordner, und eine E-Mail an uns wird geöffnet.'}</p>
   <button class="btn" data-a="preview" style="margin-bottom:10px">PDF-Vorschau ansehen</button><br>
-  <button class="btn pri big" data-a="send">PDF erstellen und teilen</button>
-  <p class="hint">Am Computer? <button class="lnk" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button></p></div>
+  ${IS_MOBILE ? `<button class="btn pri big" data-a="send">PDF erstellen und teilen</button><p class="hint"><button class="lnk" data-a="pcmail">Stattdessen PDF herunterladen</button></p>` : `<button class="btn pri big" data-a="pcmail">PDF herunterladen</button>`}</div>
   <div class="card"><h2><span class="num">3</span>An ${esc(CONFIG.firma)} senden</h2>
-  <p style="margin-top:0">Wählen Sie im Teilen-Menü <b>Mail</b> oder <b>WhatsApp</b>, tragen Sie diesen Empfänger ein und senden Sie die Nachricht ab. Erst dann ist das Protokoll bei uns.</p>
+  <p style="margin-top:0">${IS_MOBILE ? 'Wählen Sie im Teilen-Menü <b>Mail</b> oder <b>WhatsApp</b>, tragen Sie diesen Empfänger ein und senden Sie die Nachricht ab.' : 'Hängen Sie das PDF aus dem Download-Ordner an die E-Mail an und senden Sie sie ab.'} Erst dann ist das Protokoll bei uns.</p>
   ${empfaenger()}</div>
   <p class="hint">Ihr Entwurf bleibt auf diesem Gerät gespeichert, bis Sie das Senden bestätigen. <button class="lnk" data-a="deldraft">Entwurf löschen</button></p>`;
 }
@@ -377,7 +377,7 @@ function vDone() {
   <section class="hero"><h1>Haben Sie das PDF gesendet?</h1>
   <p>Das Protokoll ist erst bei ${esc(CONFIG.firma)}, wenn Sie die E-Mail oder WhatsApp-Nachricht mit dem PDF abgeschickt haben.</p></section>
   <div class="card">${empfaenger()}</div>
-  <div class="row"><button class="btn pri big" data-a="sent">Ja, gesendet</button><button class="btn" data-a="send">Nochmals teilen</button><button class="btn" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button></div>`;
+  <div class="row"><button class="btn pri big" data-a="sent">Ja, gesendet</button>${IS_MOBILE ? '<button class="btn" data-a="send">Nochmals teilen</button>' : ''}<button class="btn" data-a="pcmail">PDF nochmals herunterladen</button></div>`;
 }
 function vThanks() {
   return `<section class="hero"><h1>Vielen Dank!</h1><p>Wir prüfen Ihre Angaben und senden Ihnen das von beiden Seiten unterschriebene Protokoll zurück. Ihr Entwurf auf diesem Gerät ist gelöscht.</p></section>
@@ -403,7 +403,8 @@ function vReview() {
   h += `<div class="card">${area('Allgemeiner Kommentar der Vermieterin (optional)', 'sAllg')}</div>
   <div class="card"><h2>Unterschrift Vermieterin</h2><div class="g2">${fld('Name', 'vName')}${fld('Ort', 'vOrt')}${fld('Datum', 'vDatum', 'type="date"')}</div>
   <div class="sig"><canvas id="sig" aria-label="Unterschriftsfeld Vermieterin"></canvas><div class="row" style="margin-top:6px"><button class="btn" data-a="sig-clear">Unterschrift löschen</button></div></div></div>
-  <div class="card"><div class="row"><button class="btn pri" data-a="final">Finales PDF erstellen</button></div><p class="hint">Das finale PDF besteht aus dem unveränderten Protokoll der Mieterschaft, Ihrer Unterschrift im Feld der Vermieterin und einer Seite mit Ihren Kommentaren. Senden Sie es an ${esc(D.mieter.email || 'die Mieterschaft')} und setzen Sie sich in CC.</p></div>`;
+  <div class="card"><h2>Finales PDF</h2><div class="row"><button class="btn" data-a="fprev">Vorschau</button><button class="btn pri" data-a="fdl">Finales PDF herunterladen</button>${IS_MOBILE ? '<button class="btn" data-a="fshare">Teilen</button>' : ''}</div>
+  <p class="hint">Das finale PDF besteht aus dem unveränderten Protokoll der Mieterschaft, Ihrer Unterschrift im Feld der Vermieterin und einer Seite mit Ihren Kommentaren. Senden Sie es an ${esc(D.mieter.email || 'die Mieterschaft')} und setzen Sie sich in CC.</p></div>`;
   return h;
 }
 
@@ -615,11 +616,13 @@ document.addEventListener('click', async e => {
   if (A === 'sent') { clearTimeout(draftTimer); await draftDel(D.id); dirty = false; DONE = 'thanks'; return render(); }
   if (A === 'ov-close') return closePreview();
   if (A === 'ov-send') { closePreview(); const sb = document.querySelector('.card [data-a=send]'); if (sb) sb.click(); return; }
+  if (A === 'ov-dl') { closePreview(); const sb = document.querySelector('.card [data-a=pcmail]'); if (sb) sb.click(); return; }
+  if (A === 'ov-fdl' || A === 'ov-fshare') { closePreview(); const sb = document.querySelector('.card [data-a=' + (A === 'ov-fdl' ? 'fdl' : 'fshare') + ']'); if (sb) sb.click(); return; }
   if (A === 'preview') {
     return withBusy(b, 'Vorschau wird erstellt …', async () => {
       const keep = D.punkteM; D.punkteM = keep.filter(p => p.t.trim() || p.b.trim() || p.f.length);
       let blob; try { blob = await buildMieterPdf(); } finally { D.punkteM = keep; }
-      await showPreview(blob);
+      await showPreview(blob, `<button class="btn" data-a="ov-close">Zurück</button>${IS_MOBILE ? '<button class="btn pri" data-a="ov-send">PDF erstellen und teilen</button>' : '<button class="btn pri" data-a="ov-dl">PDF herunterladen</button>'}`);
     });
   }
   if (A === 'send' || A === 'pcmail') {
@@ -629,18 +632,20 @@ document.addEventListener('click', async e => {
       const keep = D.punkteM; D.punkteM = keep.filter(p => p.t.trim() || p.b.trim() || p.f.length);
       let blob; try { blob = await buildMieterPdf(); } finally { D.punkteM = keep; }
       const name = safeName('Uebergabeprotokoll ' + fbase() + ' ' + D.datum) + '.pdf';
-      if (A === 'pcmail') { await download(blob, name); if (kEmail()) { const a = document.createElement('a'); a.href = mailHref(); a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); } toast('PDF ist im Download-Ordner. Bitte an die E-Mail anhängen.'); DONE = 'ask'; return render(); }
+      if (A === 'pcmail') { await download(blob, name); if (kEmail() && !IS_MOBILE) { const a = document.createElement('a'); a.href = mailHref(); a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); } toast('PDF ist im Download-Ordner. Bitte an die E-Mail anhängen.'); DONE = 'ask'; return render(); }
       const res = await shareFile(blob, name, 'Übergabeprotokoll ' + (D.objekt.adresse || ''));
       if (res === 'downloaded') toast('PDF ist im Download-Ordner. Bitte an ' + (kEmail() || CONFIG.firma) + ' senden.');
       if (res !== 'aborted') { DONE = 'ask'; render(); }
     });
   }
-  if (A === 'final') {
+  if (A === 'fprev' || A === 'fdl' || A === 'fshare') {
     if (!D.sigV) return toast('Bitte zuerst unterschreiben.');
-    return withBusy(b, 'PDF wird erstellt …', async () => {
+    return withBusy(b, A === 'fprev' ? 'Vorschau wird erstellt …' : 'PDF wird erstellt …', async () => {
       const blob = await buildFinalPdf(), name = safeName('Uebergabeprotokoll ' + fbase() + ' final') + '.pdf';
-      const res = await shareFile(blob, name, 'Finales Übergabeprotokoll ' + (D.objekt.adresse || ''));
-      if (res !== 'aborted') { dirty = false; toast(res === 'shared' ? 'Finales PDF geteilt.' : 'Finales PDF erstellt. An die Mieterschaft senden, sich selbst in CC.'); }
+      if (A === 'fprev') return showPreview(blob, `<button class="btn" data-a="ov-close">Zurück</button><button class="btn pri" data-a="ov-fdl">Herunterladen</button>${IS_MOBILE ? '<button class="btn" data-a="ov-fshare">Teilen</button>' : ''}`);
+      if (A === 'fdl') { await download(blob, name); dirty = false; return toast('Finales PDF heruntergeladen. An die Mieterschaft senden, sich selbst in CC.'); }
+      const res = await shareFile(blob, name);
+      if (res !== 'aborted') { dirty = false; toast(res === 'shared' ? 'Finales PDF geteilt.' : 'Finales PDF heruntergeladen.'); }
     });
   }
   dirty = true;
