@@ -53,7 +53,7 @@ async function unpack(s) {
 }
 
 const loaded = {};
-const CDN = { 'jspdf.umd.min.js': 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js', 'jspdf.plugin.autotable.min.js': 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js', 'pdf-lib.min.js': 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js' };
+const CDN = { 'jspdf.umd.min.js': 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js', 'jspdf.plugin.autotable.min.js': 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js', 'pdf-lib.min.js': 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js', 'pdf.min.js': 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'pdf.worker.min.js': 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js' };
 const addScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { s.remove(); rej(); }; document.head.appendChild(s); });
 function loadScript(file) {
   if (!loaded[file]) loaded[file] = addScript('lib/' + file).catch(() => addScript(CDN[file])).catch(() => { delete loaded[file]; throw new Error('Die PDF-Komponente konnte nicht geladen werden. Bitte Seite neu laden.'); });
@@ -61,6 +61,36 @@ function loadScript(file) {
 }
 const needJsPdf = async () => { await loadScript('jspdf.umd.min.js'); await loadScript('jspdf.plugin.autotable.min.js'); };
 const needPdfLib = () => loadScript('pdf-lib.min.js');
+let pdfjsReady = null;
+function needPdfJs() {
+  if (!pdfjsReady) pdfjsReady = (async () => {
+    await loadScript('pdf.min.js');
+    let src = null;
+    for (const u of ['lib/pdf.worker.min.js', CDN['pdf.worker.min.js']]) { try { const r = await fetch(u); if (r.ok) { src = URL.createObjectURL(new Blob([await r.text()], { type: 'text/javascript' })); break; } } catch (e) { /* nächste Quelle */ } }
+    if (!src) throw new Error('Die Vorschau konnte nicht geladen werden. Bitte Seite neu laden.');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = src;
+  })().catch(e => { pdfjsReady = null; throw e; });
+  return pdfjsReady;
+}
+async function showPreview(blob) {
+  const ov = document.createElement('div'); ov.className = 'ov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'PDF-Vorschau');
+  ov.innerHTML = `<div class="ov-bar"><b>PDF-Vorschau</b><button class="btn" data-a="ov-close">Schliessen</button></div><div class="ov-pages" id="ovp"><p class="hint" style="color:#fff">Vorschau wird geladen …</p></div><div class="ov-foot"><button class="btn" data-a="ov-close">Zurück zum Bearbeiten</button><button class="btn pri" data-a="ov-send">PDF erstellen und teilen</button></div>`;
+  document.body.appendChild(ov); document.body.style.overflow = 'hidden';
+  try {
+    await needPdfJs();
+    const doc = await window.pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+    const box = ov.querySelector('#ovp'); box.innerHTML = '';
+    const dpr = Math.min(window.devicePixelRatio || 1, 2), w = Math.min(box.clientWidth - 24, 900);
+    for (let n = 1; n <= doc.numPages; n++) {
+      if (!ov.isConnected) return;
+      const pg = await doc.getPage(n), v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: w * dpr / v1.width });
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height); c.style.width = w + 'px'; c.setAttribute('aria-label', 'Seite ' + n);
+      box.appendChild(c);
+      await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    }
+  } catch (e) { const box = ov.querySelector('#ovp'); if (box) box.innerHTML = `<p style="color:#fff">${esc(e.message || 'Die Vorschau konnte nicht angezeigt werden.')}</p>`; }
+}
+const closePreview = () => { document.querySelectorAll('.ov').forEach(o => o.remove()); document.body.style.overflow = ''; };
 
 const inClaude = () => !!(window.claude && window.claude.use);
 async function download(blob, name) {
@@ -333,7 +363,8 @@ function m3() {
   <div class="card"><h2><span class="num">1</span>Unterschreiben</h2><div class="g2">${fld('Name, Vorname', 'mName')}${fld('Ort', 'ort')}${fld('Datum', 'datum', 'type="date"')}</div>
   <div class="sig"><canvas id="sig" aria-label="Unterschriftsfeld"></canvas><div class="row" style="margin-top:6px"><button class="btn" data-a="sig-clear">Unterschrift löschen</button><span class="hint">Mit dem Finger oder der Maus unterschreiben.</span></div></div></div>
   <div class="card"><h2><span class="num">2</span>PDF erstellen und teilen</h2>
-  <p style="margin-top:0">Tippen Sie auf den Knopf. Es öffnet sich das Teilen-Menü Ihres Handys.</p>
+  <p style="margin-top:0">Wenn Sie möchten, schauen Sie das PDF zuerst an. Danach auf «PDF erstellen und teilen» tippen: Es öffnet sich das Teilen-Menü Ihres Handys.</p>
+  <button class="btn" data-a="preview" style="margin-bottom:10px">PDF-Vorschau ansehen</button><br>
   <button class="btn pri big" data-a="send">PDF erstellen und teilen</button>
   <p class="hint">Am Computer? <button class="lnk" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button></p></div>
   <div class="card"><h2><span class="num">3</span>An ${esc(CONFIG.firma)} senden</h2>
@@ -342,10 +373,11 @@ function m3() {
   <p class="hint">Ihr Entwurf bleibt auf diesem Gerät gespeichert, bis Sie das Senden bestätigen. <button class="lnk" data-a="deldraft">Entwurf löschen</button></p>`;
 }
 function vDone() {
-  return `<section class="hero"><h1>Haben Sie das PDF gesendet?</h1>
+  return `<button class="btn" data-a="back3" style="margin-bottom:14px">← Zurück zum Senden</button>
+  <section class="hero"><h1>Haben Sie das PDF gesendet?</h1>
   <p>Das Protokoll ist erst bei ${esc(CONFIG.firma)}, wenn Sie die E-Mail oder WhatsApp-Nachricht mit dem PDF abgeschickt haben.</p></section>
   <div class="card">${empfaenger()}</div>
-  <div class="row"><button class="btn pri big" data-a="sent">Ja, gesendet</button><button class="btn" data-a="send">Nochmals teilen</button><button class="btn" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button><button class="btn" data-a="back3">Zurück zum Protokoll</button></div>`;
+  <div class="row"><button class="btn pri big" data-a="sent">Ja, gesendet</button><button class="btn" data-a="send">Nochmals teilen</button><button class="btn" data-a="pcmail">PDF herunterladen und E-Mail öffnen</button></div>`;
 }
 function vThanks() {
   return `<section class="hero"><h1>Vielen Dank!</h1><p>Wir prüfen Ihre Angaben und senden Ihnen das von beiden Seiten unterschriebene Protokoll zurück. Ihr Entwurf auf diesem Gerät ist gelöscht.</p></section>
@@ -581,6 +613,15 @@ document.addEventListener('click', async e => {
   if (A === 'copytxt') { try { await navigator.clipboard.writeText(b.dataset.t); toast('Kopiert: ' + b.dataset.t); } catch (err) { toast(b.dataset.t); } return; }
   if (A === 'back3') { DONE = ''; step = 4; render(); return scrollTo(0, 0); }
   if (A === 'sent') { clearTimeout(draftTimer); await draftDel(D.id); dirty = false; DONE = 'thanks'; return render(); }
+  if (A === 'ov-close') return closePreview();
+  if (A === 'ov-send') { closePreview(); const sb = document.querySelector('.card [data-a=send]'); if (sb) sb.click(); return; }
+  if (A === 'preview') {
+    return withBusy(b, 'Vorschau wird erstellt …', async () => {
+      const keep = D.punkteM; D.punkteM = keep.filter(p => p.t.trim() || p.b.trim() || p.f.length);
+      let blob; try { blob = await buildMieterPdf(); } finally { D.punkteM = keep; }
+      await showPreview(blob);
+    });
+  }
   if (A === 'send' || A === 'pcmail') {
     const probs = validateSend();
     if (probs.length) { toast(probs.join(' · ')); if (DONE) { DONE = ''; step = 4; render(); } else if (step !== 4) goStep(4); return; }

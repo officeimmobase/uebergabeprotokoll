@@ -80,6 +80,11 @@ textarea{min-height:90px;resize:vertical}
 .lnk{background:none;border:0;padding:0;color:var(--pri);text-decoration:underline;cursor:pointer;font-size:inherit;min-height:32px}
 .emp{display:grid;gap:10px}.emp .row{justify-content:space-between;background:var(--soft);border-radius:8px;padding:8px 12px}
 ol.three{margin:0;padding-left:22px}ol.three li{margin-bottom:6px}
+.ov{position:fixed;inset:0;z-index:20;background:rgba(7,15,38,.92);display:flex;flex-direction:column}
+.ov-bar,.ov-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;background:var(--card);color:var(--ink)}
+.ov-foot{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.ov-pages{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;align-items:center;gap:12px}
+.ov-pages canvas{background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.4);max-width:100%;height:auto}
 .pk .it-h{margin-bottom:8px}
 .mz{margin-top:10px;padding:12px;border:1px solid var(--bad);border-radius:10px}
 .lrow{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,.8fr) 44px;gap:8px;margin-bottom:8px;align-items:center}
