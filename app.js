@@ -15,8 +15,6 @@ const CONFIG = {
 
 // ---------- Konstanten ----------
 const MARK_A = 'IMMOBASE-WUP3-BEGIN:', MARK_B = ':IMMOBASE-WUP3-END';
-const ZART = ['Strom', 'Strom Hochtarif', 'Strom Niedertarif', 'Wasser kalt', 'Wasser warm', 'Gas', 'Wärmezähler', 'Heizkostenverteiler'];
-const SART = ['Wohnungs- / Hausschlüssel', 'Briefkasten', 'Keller / Estrich', 'Garage / Velo', 'Badge / Karte', 'Fernbedienung', 'Weitere'];
 
 // ---------- Hilfsfunktionen ----------
 const $ = s => document.querySelector(s);
@@ -55,12 +53,14 @@ async function unpack(s) {
 }
 
 const loaded = {};
-function loadScript(src) {
-  if (!loaded[src]) loaded[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error('Komponente konnte nicht geladen werden. Internetverbindung prüfen.')); }; document.head.appendChild(s); });
-  return loaded[src];
+const CDN = { 'jspdf.umd.min.js': 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js', 'jspdf.plugin.autotable.min.js': 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js', 'pdf-lib.min.js': 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js' };
+const addScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { s.remove(); rej(); }; document.head.appendChild(s); });
+function loadScript(file) {
+  if (!loaded[file]) loaded[file] = addScript('lib/' + file).catch(() => addScript(CDN[file])).catch(() => { delete loaded[file]; throw new Error('Die PDF-Komponente konnte nicht geladen werden. Bitte Seite neu laden.'); });
+  return loaded[file];
 }
-const needJsPdf = async () => { await loadScript('lib/jspdf.umd.min.js'); await loadScript('lib/jspdf.plugin.autotable.min.js'); };
-const needPdfLib = () => loadScript('lib/pdf-lib.min.js');
+const needJsPdf = async () => { await loadScript('jspdf.umd.min.js'); await loadScript('jspdf.plugin.autotable.min.js'); };
+const needPdfLib = () => loadScript('pdf-lib.min.js');
 
 const inClaude = () => !!(window.claude && window.claude.use);
 async function download(blob, name) {
@@ -95,8 +95,8 @@ function newVorlage() {
     mieter: { name: '', email: '', tel: '' }, mietbeginn: '', uebergabe: '', frist: '',
     kontakt: { name: CONFIG.kontaktName, email: CONFIG.kontaktEmail, tel: CONFIG.kontaktTel },
     allgV: '', punkteV: [mkPunkt()],
-    zaehler: [{ art: 'Strom', nr: '', stand: '' }, { art: 'Wasser warm', nr: '', stand: '' }, { art: 'Heizkostenverteiler', nr: '', stand: '' }],
-    schluessel: [{ typ: 'Wohnungs- / Hausschlüssel', nr: '', anz: '' }, { typ: 'Briefkasten', nr: '', anz: '' }, { typ: 'Keller / Estrich', nr: '', anz: '' }]
+    zaehler: [{ art: 'Strom', nr: '', stand: '' }],
+    schluessel: [{ typ: 'Wohnungsschlüssel', anz: '' }, { typ: 'Briefkastenschlüssel', anz: '' }]
   };
 }
 function vorlageForLink(V) {
@@ -107,8 +107,8 @@ function vorlageForLink(V) {
 function toMieter(V) {
   const D = JSON.parse(JSON.stringify(V));
   D.punkteV = (D.punkteV || []).map(p => Object.assign({ t: '', o: '', b: '' }, p, { kM: '' }));
-  D.zaehler = (D.zaehler || []).map(z => Object.assign(z, { standM: '' }));
-  D.schluessel = (D.schluessel || []).map(s => Object.assign(s, { erh: '' }));
+  D.zaehler = (D.zaehler || []).map(z => ({ art: z.art || '', nr: z.nr || '', stand: z.stand || '', v: { art: z.art || '', nr: z.nr || '', stand: z.stand || '' } }));
+  D.schluessel = (D.schluessel || []).map(k => ({ typ: [k.typ, k.nr].filter(Boolean).join(' '), anz: k.anz || '', v: { typ: [k.typ, k.nr].filter(Boolean).join(' '), anz: k.anz || '' } }));
   Object.assign(D, { allgM: '', punkteM: [Object.assign(mkPunkt(), { f: [] })], mName: (D.mieter && D.mieter.name) || '', ort: '', datum: today(), sigM: '' });
   return D;
 }
@@ -143,7 +143,7 @@ async function draftCleanup() {
 
 // ---------- Zustand ----------
 let DONE = '', MODE = 'home', D = null, step = 0, dirty = false, LINK = '', REVIEW_BYTES = null, busy = false;
-const STEPS = { prep: ['Objekt & Mieter', 'Mängel & Hinweise', 'Zähler & Schlüssel', 'Link senden'], mieter: ['Willkommen', 'Mängel & Hinweise', 'Zähler & Schlüssel', 'Unterschreiben & senden'] };
+const STEPS = { prep: ['Objekt & Mieter', 'Mängel & Hinweise', 'Zähler & Schlüssel', 'Link senden'], mieter: ['Willkommen', 'Mängel & Hinweise', 'Zähler & Schlüssel', 'Zusammenfassung', 'Unterschreiben & senden'] };
 window.addEventListener('beforeunload', e => { if (dirty && MODE !== 'mieter') { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- Rendering ----------
@@ -155,10 +155,10 @@ function render() {
   const S = STEPS[MODE];
   let h = MODE === 'prep' ? `<div class="note">Vorbereitung durch die Vermieterin. Die Angaben werden nicht gespeichert, sie stecken am Schluss im Link für die Mieterschaft.</div>` : '';
   h += `<nav class="steps" aria-label="Schritte">${S.map((s, i) => `<button data-a="step" data-n="${i}" class="${i === step ? 'on' : ''}" aria-current="${i === step ? 'step' : 'false'}"><b>${i + 1}</b>${s}</button>`).join('')}</nav>`;
-  h += (MODE === 'prep' ? [p0, p1, p2, p3] : [m0, m1, m2, m3])[step]();
+  h += (MODE === 'prep' ? [p0, p1, p2, p3] : [m0, m1, m2, mSum, m3])[step]();
   app.innerHTML = h;
   bar(MODE);
-  if (MODE === 'mieter' && step === 3) initSigs();
+  if (MODE === 'mieter' && step === 4) initSigs();
 }
 function bar(kind) {
   let b = document.querySelector('.bar');
@@ -224,18 +224,24 @@ function p1() {
   ${D.punkteV.map((p, i) => punktEdit('punkteV', i, p, false)).join('')}
   <button class="btn pri" data-a="add-p" data-arr="punkteV">Weiteren Eintrag hinzufügen</button>`;
 }
-function p2() {
-  return `<div class="card"><h2>Zähler</h2>
-  ${D.zaehler.map((z, i) => `<div class="lrow"><select class="in" data-k="zaehler.${i}.art" aria-label="Zählerart">${ZART.concat(ZART.includes(z.art) ? [] : [z.art]).map(o => `<option ${o === z.art ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
-  <input class="in" data-k="zaehler.${i}.nr" value="${esc(z.nr)}" placeholder="Zähler-Nr."><input class="in" data-k="zaehler.${i}.stand" value="${esc(z.stand)}" inputmode="decimal" placeholder="Stand (falls bekannt)">
-  <button class="x" data-a="del-z" data-i="${i}" aria-label="Zähler entfernen">×</button></div>`).join('')}
-  <button class="btn" data-a="add-z">Zähler hinzufügen</button><p class="hint">Ist der Stand leer, trägt ihn die Mieterschaft ein.</p></div>
-  <div class="card"><h2>Schlüssel</h2>
-  ${D.schluessel.map((s, i) => `<div class="lrow"><select class="in" data-k="schluessel.${i}.typ" aria-label="Schlüsselart">${SART.concat(SART.includes(s.typ) ? [] : [s.typ]).map(o => `<option ${o === s.typ ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
-  <input class="in" data-k="schluessel.${i}.nr" value="${esc(s.nr)}" placeholder="Nummer / Bezeichnung"><input class="in" data-k="schluessel.${i}.anz" value="${esc(s.anz)}" inputmode="numeric" placeholder="Anzahl">
-  <button class="x" data-a="del-s" data-i="${i}" aria-label="Schlüssel entfernen">×</button></div>`).join('')}
-  <button class="btn" data-a="add-s">Schlüssel hinzufügen</button></div>`;
+function komm(key) {
+  const me = MODE === 'prep' ? 'V' : 'M', other = me === 'V' ? 'M' : 'V';
+  const o = D[key + other];
+  return `${o ? `<div class="vg" style="margin-top:12px">Kommentar Vermieterin: ${esc(o)}</div>` : ''}<label class="f" style="margin-top:12px">Kommentar ${me === 'V' ? 'Vermieterin' : 'Mieter/in'} (optional)<input data-k="${key}${me}" value="${esc(D[key + me] || '')}"></label>`;
 }
+function listen(intro) {
+  return `<div class="card"><h2>Zähler</h2>${intro ? `<p class="hint" style="margin-top:0">${intro}</p>` : ''}
+  ${D.zaehler.map((z, i) => `<div class="lrow z3"><input class="in" list="zart" data-k="zaehler.${i}.art" value="${esc(z.art)}" placeholder="Zählerart" aria-label="Zählerart">
+  <input class="in" data-k="zaehler.${i}.nr" value="${esc(z.nr)}" placeholder="Zählernummer" aria-label="Zählernummer"><input class="in" data-k="zaehler.${i}.stand" value="${esc(z.stand)}" inputmode="decimal" placeholder="Zählerstand" aria-label="Zählerstand">
+  <button class="x" data-a="del-z" data-i="${i}" aria-label="Zähler entfernen">×</button></div>`).join('')}
+  <button class="btn" data-a="add-z">Zähler hinzufügen</button>${komm('zK')}</div>
+  <div class="card"><h2>Schlüssel</h2>
+  ${D.schluessel.map((k, i) => `<div class="lrow k2"><input class="in" data-k="schluessel.${i}.typ" value="${esc(k.typ)}" placeholder="Bezeichnung, z. B. Wohnungsschlüssel" aria-label="Bezeichnung">
+  <input class="in" data-k="schluessel.${i}.anz" value="${esc(k.anz)}" inputmode="numeric" placeholder="Anzahl" aria-label="Anzahl">
+  <button class="x" data-a="del-s" data-i="${i}" aria-label="Schlüssel entfernen">×</button></div>`).join('')}
+  <button class="btn" data-a="add-s">Schlüssel hinzufügen</button>${komm('sK')}</div>`;
+}
+function p2() { return listen('Zählerstand leer lassen, wenn Sie ihn nicht kennen. Die Mieterschaft trägt ihn ein.'); }
 function p3() {
   const miss = [!D.objekt.adresse && 'Adresse', !D.mieter.name && 'Mieter/in', !D.kontakt.email && !D.kontakt.tel && 'Rücksendung an (E-Mail oder WhatsApp)'].filter(Boolean);
   let h = `<div class="card"><h2>Link für die Mieterschaft</h2>
@@ -272,7 +278,7 @@ function m0() {
   ${ro('Adresse', [o.adresse, o.plz].filter(Boolean).join(', '))}${ro('Wohnung', [o.wohnung, o.stockwerk].filter(Boolean).join(', '))}
   ${ro('Liegenschaft', [o.liegenschaft, o.objNr && 'Obj.-Nr. ' + o.objNr].filter(Boolean).join(', '))}${ro('Mieter/in', D.mieter.name)}
   ${ro('Mietbeginn', fmt(D.mietbeginn))}${ro('Schlüsselübergabe', fmt(D.uebergabe))}
-  ${ro('Bitte zurücksenden bis', fmt(D.frist))}${ro('Kontakt', [D.kontakt.name, D.kontakt.email, D.kontakt.tel].filter(Boolean).join(' · '))}
+  ${ro('Bitte zurücksenden bis', fmt(D.frist))}${ro('Kontakt Vermieterin', [D.kontakt.name, D.kontakt.email, D.kontakt.tel].filter(Boolean).join(' · '))}
   </div></div>`;
 }
 function m1() {
@@ -289,19 +295,23 @@ function m1() {
   <button class="btn pri" data-a="add-p" data-arr="punkteM">Weiteren Eintrag hinzufügen</button>`;
   return h;
 }
-function m2() {
-  return `<div class="card"><h2>Zählerstände</h2>${D.zaehler.length ? D.zaehler.map((z, i) => `<div class="lrow"><span class="lab">${esc(z.art)}</span><span>${z.nr ? 'Nr. ' + esc(z.nr) : ''}</span>
-  ${z.stand ? `<span>Stand ${esc(z.stand)}</span><span></span>` : `<input class="in" data-k="zaehler.${i}.standM" value="${esc(z.standM)}" inputmode="decimal" placeholder="Stand ablesen" aria-label="Stand ${esc(z.art)}"><span></span>`}</div>`).join('') : '<p class="hint">Keine Zähler erfasst.</p>'}
-  <p class="hint">Steht kein Stand da, lesen Sie ihn bitte ab.</p></div>
-  <div class="card"><h2>Erhaltene Schlüssel</h2>${D.schluessel.length ? D.schluessel.map((s, i) => `<div class="lrow"><span class="lab">${esc(s.typ)}</span><span>${s.nr ? esc(s.nr) : ''}${s.anz ? ` · übergeben: ${esc(s.anz)}` : ''}</span>
-  <input class="in" data-k="schluessel.${i}.erh" value="${esc(s.erh)}" inputmode="numeric" placeholder="Anzahl erhalten" aria-label="Anzahl erhalten ${esc(s.typ)}"><span></span></div>`).join('') : '<p class="hint">Keine Schlüssel erfasst.</p>'}
-  <p class="hint">Bitte zählen Sie die Schlüssel, die Sie erhalten haben.</p></div>`;
-}
+function m2() { return listen('Bitte die Zählerstände ablesen und eintragen. Prüfen Sie auch die Anzahl der erhaltenen Schlüssel und korrigieren Sie sie bei Bedarf.'); }
 const hinweise = () => [
   'Dieses Protokoll hält den Zustand der Wohnung bei Mietbeginn fest. Was nicht als Eintrag erfasst ist, gilt als in Ordnung. Erfasste Mängel gehen bei Mietende nicht zu Lasten der Mieterschaft.',
   'Mängel, die erst später erkennbar werden, meldet die Mieterschaft umgehend schriftlich.',
   'Die Vermieterin prüft die Angaben und kann die Einträge der Mieterschaft auf einer separaten Seite kommentieren.'
 ];
+const sumSec = (title, n, body) => `<div class="card"><div class="it-h" style="margin-bottom:8px"><h2 style="margin:0" class="grow">${title}</h2><button class="btn" data-a="step" data-n="${n}">Bearbeiten</button></div>${body}</div>`;
+const line = (lab, v) => v ? `<p style="margin:0 0 6px"><span class="hint">${lab}:</span> ${esc(v)}</p>` : '';
+function mSum() {
+  const pv = D.punkteV.filter(p => p.t || p.b), pm = D.punkteM.filter(p => p.t.trim() || p.b.trim() || p.f.length);
+  const ent = (p, pre, i, kom) => `<div class="it"><b>${pre}${i + 1}. ${esc(pTitel(p))}</b>${p.o ? ` <span class="hint">(${esc(p.o)})</span>` : ''}${p.b ? `<div style="white-space:pre-wrap">${esc(p.b)}</div>` : ''}${kom ? `<div class="vg">Ihr Kommentar: ${esc(kom)}</div>` : ''}${p.f && p.f.length ? `<div class="thumbs">${p.f.map(f => `<div><img src="${f}" alt=""></div>`).join('')}</div>` : ''}</div>`;
+  return `<p class="hint">Bitte prüfen Sie alles. Mit «Bearbeiten» springen Sie zum jeweiligen Schritt zurück.</p>
+  ${sumSec('Einträge der Vermieterin', 1, (D.allgV ? line('Allgemein', D.allgV) : '') + (pv.length ? pv.map((p, i) => ent(p, 'V', i, p.kM)).join('') : '<p class="hint" style="margin:0">Keine Einträge.</p>'))}
+  ${sumSec('Ihre Mängel und Hinweise', 1, (D.allgM ? line('Allgemein', D.allgM) : '') + (pm.length ? pm.map((p, i) => ent(p, 'M', i, '')).join('') : '<p class="hint" style="margin:0">Keine Einträge. Die Wohnung gilt damit als in Ordnung.</p>'))}
+  ${sumSec('Zähler', 2, (D.zaehler.length ? `<table class="t"><thead><tr><th>Zählerart</th><th>Nummer</th><th>Stand</th></tr></thead><tbody>${D.zaehler.map(z => `<tr><td>${esc(z.art)}</td><td>${esc(z.nr)}</td><td>${z.stand ? esc(z.stand) : '<span class="diff">fehlt</span>'}</td></tr>`).join('')}</tbody></table>` : '<p class="hint" style="margin:0">Keine Zähler.</p>') + line('Kommentar Vermieterin', D.zKV) + line('Ihr Kommentar', D.zKM))}
+  ${sumSec('Schlüssel', 2, (D.schluessel.length ? `<table class="t"><thead><tr><th>Bezeichnung</th><th>Anzahl</th></tr></thead><tbody>${D.schluessel.map(k => `<tr><td>${esc(k.typ)}</td><td>${esc(k.anz)}</td></tr>`).join('')}</tbody></table>` : '<p class="hint" style="margin:0">Keine Schlüssel.</p>') + line('Kommentar Vermieterin', D.sKV) + line('Ihr Kommentar', D.sKM))}`;
+}
 const kEmail = () => D.kontakt.email || CONFIG.kontaktEmail;
 const kTel = () => D.kontakt.tel || CONFIG.kontaktTel;
 const mailHref = () => 'mailto:' + encodeURIComponent(kEmail()) + '?subject=' + encodeURIComponent('Übergabeprotokoll ' + (D.objekt.adresse || '')) + '&body=' + encodeURIComponent('Guten Tag\n\nIm Anhang das ausgefüllte Übergabeprotokoll.\n\nFreundliche Grüsse\n' + (D.mName || ''));
@@ -309,9 +319,7 @@ const empfaenger = () => `<div class="emp">${kEmail() ? `<div class="row"><span>
   ${kTel() ? `<div class="row"><span><span class="hint">WhatsApp</span><br><b>${esc(kTel())}</b></span><button class="btn" data-a="copytxt" data-t="${esc(kTel())}">Kopieren</button></div>` : ''}</div>`;
 const nEintr = () => D.punkteM.filter(p => p.t.trim() || p.b.trim()).length;
 function m3() {
-  const n = nEintr();
-  return `<div class="card"><h2>Zusammenfassung</h2><p style="margin:0">${n ? `Sie haben ${n} Eintr${n > 1 ? 'äge' : 'ag'} erfasst.` : 'Sie haben keine eigenen Einträge erfasst, die Wohnung gilt damit als in Ordnung.'}</p></div>
-  <div class="card legal"><h2 style="color:var(--ink)">Hinweise</h2>${hinweise().map(t => `<p>${esc(t)}</p>`).join('')}</div>
+  return `<div class="card legal"><h2 style="color:var(--ink)">Hinweise</h2>${hinweise().map(t => `<p>${esc(t)}</p>`).join('')}</div>
   <div class="card"><h2><span class="num">1</span>Unterschreiben</h2><div class="g2">${fld('Name, Vorname', 'mName')}${fld('Ort', 'ort')}${fld('Datum', 'datum', 'type="date"')}</div>
   <div class="sig"><canvas id="sig" aria-label="Unterschriftsfeld"></canvas><div class="row" style="margin-top:6px"><button class="btn" data-a="sig-clear">Unterschrift löschen</button><span class="hint">Mit dem Finger oder der Maus unterschreiben.</span></div></div></div>
   <div class="card"><h2><span class="num">2</span>PDF erstellen und teilen</h2>
@@ -337,12 +345,14 @@ function vThanks() {
 // ----- Prüfung (Vermieterin) -----
 function vReview() {
   const o = D.objekt;
-  const kd = D.schluessel.filter(s => s.anz && s.erh && String(s.anz).trim() !== String(s.erh).trim());
+  const kd = D.schluessel.filter(k => k.v && k.v.anz && String(k.v.anz).trim() !== String(k.anz).trim());
+  const zs = D.zaehler.filter(z => z.stand && (!z.v || z.v.stand !== z.stand));
   const kmV = D.punkteV.filter(p => p.kM);
   let h = `<div class="note">Rücksendung von <b>${esc(D.mName || D.mieter.name)}</b>, unterschrieben am ${esc(fmt(D.datum))}${D.ort ? ' in ' + esc(D.ort) : ''}. Fotos sehen Sie im PDF der Mieterschaft.</div>
   <div class="card"><h2>${esc([o.adresse, o.wohnung].filter(Boolean).join(', ') || 'Übergabeprotokoll')}</h2>
-  ${kd.length ? `<p class="diff">Schlüssel abweichend: ${kd.map(s => esc(s.typ) + ' übergeben ' + esc(s.anz) + ', erhalten ' + esc(s.erh)).join('; ')}</p>` : ''}
-  ${D.zaehler.some(z => z.standM) ? `<p class="hint">Von der Mieterschaft abgelesen: ${D.zaehler.filter(z => z.standM).map(z => esc(z.art) + ' ' + esc(z.standM)).join(', ')}</p>` : ''}
+  ${kd.length ? `<p class="diff">Schlüssel abweichend: ${kd.map(k => esc(k.typ) + ': von Ihnen ' + esc(k.v.anz) + ', Mieterschaft ' + esc(k.anz || '0')).join('; ')}</p>` : ''}
+  ${zs.length ? `<p class="hint">Zählerstände der Mieterschaft: ${zs.map(z => esc(z.art) + (z.nr ? ' (' + esc(z.nr) + ')' : '') + ' ' + esc(z.stand)).join(', ')}</p>` : ''}
+  ${D.zKM ? `<p><b>Kommentar Mieterschaft zu den Zählern:</b> ${esc(D.zKM)}</p>` : ''}${D.sKM ? `<p><b>Kommentar Mieterschaft zu den Schlüsseln:</b> ${esc(D.sKM)}</p>` : ''}
   ${D.allgM ? `<div class="hint">Allgemeine Bemerkungen der Mieterschaft</div><p style="margin:4px 0 0;white-space:pre-wrap">${esc(D.allgM)}</p>` : '<p class="hint" style="margin:0">Keine allgemeinen Bemerkungen der Mieterschaft.</p>'}</div>
   ${kmV.length ? `<div class="card"><h2>Kommentare zu Ihren Einträgen</h2>${kmV.map(p => `<p style="margin:0 0 8px"><b>${esc(pTitel(p))}:</b> ${esc(p.kM)}</p>`).join('')}</div>` : ''}
   <h2 style="margin-top:20px">Mängel und Hinweise der Mieterschaft</h2>`;
@@ -399,15 +409,23 @@ function angabenRows() {
   ];
 }
 const fotoTxt = n => n ? n + ' Foto' + (n > 1 ? 's' : '') + ' im Anhang' : '';
+function kommPdf(S, v, m) {
+  const rows = [v && ['Kommentar Vermieterin', v], m && ['Kommentar Mieter/in', m]].filter(Boolean);
+  if (!rows.length) return;
+  S.y -= 4; S.tbl({ body: rows.map(r => r.map(Ls)), columnStyles: { 0: { fontStyle: 'bold', fillColor: SOFT, cellWidth: 42 } } });
+}
 async function buildMieterPdf() {
   await needJsPdf();
   const S = pdfBase('Einzug'), { doc, M, W } = S;
   doc.setProperties({ title: 'Wohnungsübergabeprotokoll ' + Ls(D.objekt.adresse), author: Ls(D.mName), creator: 'Immobase Wohnungsübergabe' });
   S.h('Angaben'); S.kv(angabenRows());
   S.h('Zählerstände');
-  S.tbl({ head: [['Art', 'Zähler-Nr.', 'Stand (Vermieterin)', 'Stand (Mieter/in)']], body: (D.zaehler.length ? D.zaehler : [{ art: '-' }]).map(z => [z.art, z.nr, z.stand, z.standM].map(Ls)) });
+  const chg = (now, was) => was && String(was).trim() !== String(now).trim() ? now + ' (Vermieterin: ' + was + ')' : now;
+  S.tbl({ head: [['Zählerart', 'Zählernummer', 'Zählerstand']].map(r => r.map(Ls)), body: (D.zaehler.length ? D.zaehler : [{ art: '-' }]).map(z => [z.art, z.nr, chg(z.stand || '', z.v && z.v.stand)].map(Ls)) });
+  kommPdf(S, D.zKV, D.zKM);
   S.h('Schlüssel');
-  S.tbl({ head: [['Art', 'Nummer / Bezeichnung', 'Anzahl übergeben', 'Anzahl erhalten'].map(Ls)], body: (D.schluessel.length ? D.schluessel : [{ typ: '-' }]).map(s => [s.typ, s.nr, s.anz, s.erh].map(Ls)) });
+  S.tbl({ head: [['Bezeichnung', 'Anzahl']].map(r => r.map(Ls)), body: (D.schluessel.length ? D.schluessel : [{ typ: '-' }]).map(k => [k.typ, chg(k.anz || '', k.v && k.v.anz)].map(Ls)), columnStyles: { 1: { cellWidth: 60 } } });
+  kommPdf(S, D.sKV, D.sKM);
   S.h('Allgemeine Bemerkungen');
   S.tbl({ body: [['Vermieterin', D.allgV || '-'], ['Mieter/in', D.allgM || '-']].map(r => r.map(Ls)), columnStyles: { 0: { fontStyle: 'bold', fillColor: SOFT, cellWidth: 34 } } });
   const cs = { 0: { cellWidth: 9 }, 1: { cellWidth: 38 }, 2: { cellWidth: 30 }, 3: { cellWidth: 58 } };
@@ -536,11 +554,11 @@ document.addEventListener('click', async e => {
     clearTimeout(draftTimer); await draftDel(D.id); D = toMieter(LINKV); dirty = false; step = 0; DONE = ''; render(); scrollTo(0, 0); toast('Entwurf gelöscht.'); return;
   }
   if (A === 'copytxt') { try { await navigator.clipboard.writeText(b.dataset.t); toast('Kopiert: ' + b.dataset.t); } catch (err) { toast(b.dataset.t); } return; }
-  if (A === 'back3') { DONE = ''; step = 3; render(); return scrollTo(0, 0); }
+  if (A === 'back3') { DONE = ''; step = 4; render(); return scrollTo(0, 0); }
   if (A === 'sent') { clearTimeout(draftTimer); await draftDel(D.id); dirty = false; DONE = 'thanks'; return render(); }
   if (A === 'send' || A === 'pcmail') {
     const probs = validateSend();
-    if (probs.length) { toast(probs.join(' · ')); if (DONE) { DONE = ''; step = 3; render(); } else if (step !== 3) goStep(3); return; }
+    if (probs.length) { toast(probs.join(' · ')); if (DONE) { DONE = ''; step = 4; render(); } else if (step !== 4) goStep(4); return; }
     return withBusy(b, 'PDF wird erstellt …', async () => {
       const keep = D.punkteM; D.punkteM = keep.filter(p => p.t.trim() || p.b.trim() || p.f.length);
       let blob; try { blob = await buildMieterPdf(); } finally { D.punkteM = keep; }
@@ -563,9 +581,9 @@ document.addEventListener('click', async e => {
   if (A === 'add-p') { const arr = b.dataset.arr; D[arr].push(arr === 'punkteM' ? Object.assign(mkPunkt(), { f: [] }) : mkPunkt()); if (MODE === 'prep') LINK = ''; render(); const c = document.querySelectorAll('.pk'); const last = c[c.length - 1]; if (last) { last.scrollIntoView({ block: 'center' }); last.querySelector('input')?.focus(); } return; }
   else if (A === 'del-p') { if (b.dataset.ok !== '1') { b.dataset.ok = '1'; toast('Nochmals × tippen, um Eintrag ' + (i + 1) + ' zu entfernen.'); return; } D[b.dataset.arr].splice(i, 1); }
   else if (A === 'del-foto') D.punkteM[i].f.splice(+b.dataset.f, 1);
-  else if (A === 'add-z') D.zaehler.push({ art: 'Strom', nr: '', stand: '' });
+  else if (A === 'add-z') D.zaehler.push({ art: '', nr: '', stand: '' });
   else if (A === 'del-z') D.zaehler.splice(i, 1);
-  else if (A === 'add-s') D.schluessel.push({ typ: 'Weitere', nr: '', anz: '' });
+  else if (A === 'add-s') D.schluessel.push({ typ: '', anz: '' });
   else if (A === 'del-s') D.schluessel.splice(i, 1);
   else if (A === 'sig-clear') { D[MODE === 'review' ? 'sigV' : 'sigM'] = ''; }
   else return;
